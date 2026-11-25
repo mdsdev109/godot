@@ -72,7 +72,8 @@ struct DirectionalLightData {
 	float shadow_opacity;
 	float fade_from;
 	float fade_to;
-	uvec2 pad;
+	uint planet_shadow; // its texture in planet_shadow_textures, or PLANET_SHADOW_NONE
+	uint pad;
 	uint bake_mode;
 	float volumetric_fog_energy;
 	vec4 shadow_bias;
@@ -89,4 +90,12 @@ struct DirectionalLightData {
 	vec2 uv_scale2;
 	vec2 uv_scale3;
 	vec2 uv_scale4;
+	// Planet terrain shadow (planet_shadow_inc.glsl), view space: the anchor's point on the sphere (w its radius), and
+	// its east (w the near cascade's extent), north (w the far's) and up (w the texture's heights to the scene's units).
+	vec4 planet_shadow_anchor;
+	vec4 planet_shadow_east;
+	vec4 planet_shadow_north;
+	vec4 planet_shadow_up;
 };
+
+#define PLANET_SHADOW_NONE 0xFFFFFFFFu

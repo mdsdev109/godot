@@ -479,7 +479,9 @@ Light3D::Light3D(RSE::LightType p_type) {
 		};
 	}
 
-	RS::get_singleton()->instance_set_base(get_instance(), light);
+	// Through set_base, so get_base() gives the light, as other visual instances give theirs: the server's light
+	// calls need it (planet-demo's terrain_shadows.gd, light_directional_set_planet_shadow).
+	set_base(light);
 
 	set_color(Color(1, 1, 1, 1));
 	set_shadow(false);
@@ -519,7 +521,7 @@ Light3D::Light3D() {
 
 Light3D::~Light3D() {
 	ERR_FAIL_NULL(RenderingServer::get_singleton());
-	RS::get_singleton()->instance_set_base(get_instance(), RID());
+	set_base(RID());
 
 	if (light.is_valid()) {
 		RenderingServer::get_singleton()->free_rid(light);

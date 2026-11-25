@@ -23,6 +23,13 @@
 #define TANGENT_USED
 #endif
 
+// Planet terrain shadow (planet_shadow_inc.glsl): read where the directional lights are, which needs where a point
+// truly is -- planet flattening moves where it is drawn -- carried in location 12, free where there is no vertex
+// lighting. Not a material varying: those start at 15, and a material may use them all.
+#if !defined(MODE_RENDER_DEPTH) && !defined(USE_VERTEX_LIGHTING)
+#define PLANET_SHADOW_USED
+#endif
+
 layout(push_constant, std430) uniform DrawCall {
 	uint instance_index;
 	uint uv_offset;
@@ -481,6 +488,9 @@ layout(set = 1, binding = 36) uniform texture2D ssr_mip_level_buffer;
 #endif // USE_MULTIVIEW
 
 #endif
+
+// Planet terrain shadows, by DirectionalLightData.planet_shadow; white where unused.
+layout(set = 1, binding = 37) uniform texture2D planet_shadow_textures[2];
 
 vec4 normal_roughness_compatibility(vec4 p_normal_roughness) {
 	float roughness = p_normal_roughness.w;

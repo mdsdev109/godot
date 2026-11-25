@@ -81,6 +81,13 @@ private:
 		Vector2 area_size = Vector2(1, 1);
 		bool area_normalize_energy = true;
 		RID area_texture;
+		// Planet terrain shadow (light_directional_set_planet_shadow): none while the texture is null.
+		RID planet_shadow_texture;
+		Vector3 planet_shadow_anchor;
+		Basis planet_shadow_frame;
+		float planet_shadow_radius = 0.0;
+		Vector2 planet_shadow_extents;
+		float planet_shadow_height_scale = 1.0;
 		uint64_t version = 0;
 
 		Dependency dependency;
@@ -208,7 +215,8 @@ private:
 		float shadow_opacity;
 		float fade_from;
 		float fade_to;
-		uint32_t pad[2];
+		uint32_t planet_shadow; // its texture in planet_shadow_textures, or PLANET_SHADOW_NONE
+		uint32_t pad;
 		uint32_t bake_mode;
 		float volumetric_fog_energy;
 		float shadow_bias[4];
@@ -222,7 +230,22 @@ private:
 		float uv_scale2[2];
 		float uv_scale3[2];
 		float uv_scale4[2];
+		// Planet terrain shadow, in the camera's view space: the anchor's point on the sphere (w its radius), and the
+		// anchor's east (w the near cascade's extent), north (w the far's) and up (w the texture's heights to the scene's
+		// units).
+		float planet_shadow_anchor[4];
+		float planet_shadow_east[4];
+		float planet_shadow_north[4];
+		float planet_shadow_up[4];
 	};
+
+public:
+	// Lights with a planet terrain shadow at once; the rest have none.
+	static const uint32_t MAX_PLANET_SHADOWS = 2;
+	static const uint32_t PLANET_SHADOW_NONE = 0xFFFFFFFF;
+
+private:
+	RID planet_shadow_textures[MAX_PLANET_SHADOWS]; // RD textures, this frame's
 
 	uint32_t max_directional_lights;
 	DirectionalLightData *directional_lights = nullptr;
@@ -518,6 +541,7 @@ public:
 
 	virtual void light_directional_set_shadow_mode(RID p_light, RSE::LightDirectionalShadowMode p_mode) override;
 	virtual void light_directional_set_blend_splits(RID p_light, bool p_enable) override;
+	virtual void light_directional_set_planet_shadow(RID p_light, RID p_texture, const Vector3 &p_anchor, const Basis &p_frame, float p_radius, const Vector2 &p_extents, float p_height_scale) override;
 	virtual bool light_directional_get_blend_splits(RID p_light) const override;
 	virtual void light_directional_set_sky_mode(RID p_light, RSE::LightDirectionalSkyMode p_mode) override;
 	virtual RSE::LightDirectionalSkyMode light_directional_get_sky_mode(RID p_light) const override;
@@ -1174,6 +1198,11 @@ public:
 
 	_FORCE_INLINE_ RID directional_shadow_get_texture() {
 		return directional_shadow.depth;
+	}
+
+	// The planet terrain shadows' textures the last update_light_buffers gave the directional lights; null where unused.
+	_FORCE_INLINE_ RID planet_shadow_get_texture(uint32_t p_index) const {
+		return p_index < MAX_PLANET_SHADOWS ? planet_shadow_textures[p_index] : RID();
 	}
 
 	_FORCE_INLINE_ int directional_shadow_get_size() {

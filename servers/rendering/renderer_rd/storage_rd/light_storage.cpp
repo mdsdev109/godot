@@ -400,6 +400,19 @@ void LightStorage::light_directional_set_blend_splits(RID p_light, bool p_enable
 	light->dependency.changed_notify(Dependency::DEPENDENCY_CHANGED_LIGHT);
 }
 
+void LightStorage::light_directional_set_planet_shadow(RID p_light, RID p_texture, const Vector3 &p_anchor, const Basis &p_frame, float p_radius, const Vector2 &p_extents, float p_height_scale) {
+	Light *light = light_owner.get_or_null(p_light);
+	ERR_FAIL_NULL(light);
+
+	// Set each frame as the anchor and the sun move: read when the light buffers are made, so nothing to invalidate.
+	light->planet_shadow_texture = p_texture;
+	light->planet_shadow_anchor = p_anchor;
+	light->planet_shadow_frame = p_frame;
+	light->planet_shadow_radius = p_radius;
+	light->planet_shadow_extents = p_extents;
+	light->planet_shadow_height_scale = p_height_scale;
+}
+
 bool LightStorage::light_directional_get_blend_splits(RID p_light) const {
 	const Light *light = light_owner.get_or_null(p_light);
 	ERR_FAIL_NULL_V(light, false);
@@ -726,6 +739,11 @@ void LightStorage::update_light_buffers(RenderDataRD *p_render_data, const Paged
 
 	r_directional_light_soft_shadows = false;
 
+	uint32_t planet_shadow_count = 0;
+	for (uint32_t i = 0; i < MAX_PLANET_SHADOWS; i++) {
+		planet_shadow_textures[i] = RID();
+	}
+
 	for (int i = 0; i < (int)p_lights.size(); i++) {
 		LightInstance *light_instance = light_instance_owner.get_or_null(p_lights[i]);
 		if (!light_instance) {
@@ -798,6 +816,32 @@ void LightStorage::update_light_buffers(RenderDataRD *p_render_data, const Paged
 				}
 
 				light_data.bake_mode = light->bake_mode;
+
+				// Planet terrain shadow: its frame into view space here, in double, so nothing planet-sized reaches
+				// the shader.
+				light_data.planet_shadow = PLANET_SHADOW_NONE;
+				if (light->planet_shadow_texture.is_valid() && planet_shadow_count < MAX_PLANET_SHADOWS) {
+					RID rd_texture = texture_storage->texture_get_rd_texture(light->planet_shadow_texture);
+					if (rd_texture.is_valid()) {
+						planet_shadow_textures[planet_shadow_count] = rd_texture;
+						light_data.planet_shadow = planet_shadow_count++;
+						Vector3 anchor = inverse_transform.xform(light->planet_shadow_anchor);
+						Vector3 east = inverse_transform.basis.xform(light->planet_shadow_frame.get_column(0)).normalized();
+						Vector3 north = inverse_transform.basis.xform(light->planet_shadow_frame.get_column(1)).normalized();
+						Vector3 up = inverse_transform.basis.xform(light->planet_shadow_frame.get_column(2)).normalized();
+						const Vector3 *columns[4] = { &anchor, &east, &north, &up };
+						float *rows[4] = { light_data.planet_shadow_anchor, light_data.planet_shadow_east, light_data.planet_shadow_north, light_data.planet_shadow_up };
+						for (int k = 0; k < 4; k++) {
+							rows[k][0] = columns[k]->x;
+							rows[k][1] = columns[k]->y;
+							rows[k][2] = columns[k]->z;
+						}
+						light_data.planet_shadow_anchor[3] = light->planet_shadow_radius;
+						light_data.planet_shadow_east[3] = light->planet_shadow_extents.x;
+						light_data.planet_shadow_north[3] = light->planet_shadow_extents.y;
+						light_data.planet_shadow_up[3] = light->planet_shadow_height_scale;
+					}
+				}
 
 				if (light_data.shadow_opacity > 0.001) {
 					RSE::LightDirectionalShadowMode smode = light->directional_shadow_mode;

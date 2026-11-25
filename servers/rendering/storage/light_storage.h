@@ -70,6 +70,9 @@ public:
 
 	virtual void light_directional_set_shadow_mode(RID p_light, RSE::LightDirectionalShadowMode p_mode) = 0;
 	virtual void light_directional_set_blend_splits(RID p_light, bool p_enable) = 0;
+	// Planet terrain shadow (Forward+ only): a texture of how much of this light the ground of a planet sees round an
+	// anchor, multiplied into the light's shadow for every material. See RenderingServer.light_directional_set_planet_shadow.
+	virtual void light_directional_set_planet_shadow(RID p_light, RID p_texture, const Vector3 &p_anchor, const Basis &p_frame, float p_radius, const Vector2 &p_extents, float p_height_scale) {}
 	virtual bool light_directional_get_blend_splits(RID p_light) const = 0;
 	virtual void light_directional_set_sky_mode(RID p_light, RSE::LightDirectionalSkyMode p_mode) = 0;
 	virtual RSE::LightDirectionalSkyMode light_directional_get_sky_mode(RID p_light) const = 0;

@@ -2150,6 +2150,19 @@
 				If [code]true[/code], this directional light will blend between shadow map splits resulting in a smoother transition between them. Equivalent to [member DirectionalLight3D.directional_shadow_blend_splits].
 			</description>
 		</method>
+		<method name="light_directional_set_planet_shadow">
+			<return type="void" />
+			<param index="0" name="light" type="RID" />
+			<param index="1" name="texture" type="RID" />
+			<param index="2" name="anchor" type="Vector3" />
+			<param index="3" name="frame" type="Basis" />
+			<param index="4" name="radius" type="float" />
+			<param index="5" name="extents" type="Vector2" />
+			<param index="6" name="height_scale" type="float" />
+			<description>
+				Shades every material lit by this directional light with a planet's ground's shadow, read from [param texture], multiplied into the light's own shadow whether or not it casts one. [param texture] holds two square cascades side by side, near on the left: each the ground round [param anchor] (a point on a sphere of [param radius] whose center is below it along the [param frame]'s z axis) laid out by distance round the sphere and bearing along the [param frame]'s x (east) and y (north) axes, [param extents] across (near, far). Per texel: red, how much of the light the ground there sees; green, how far over the ground a point must be to see half of it; blue, how much further to see all of it; alpha, the ground's height over the sphere -- heights in the texture's units, which [param height_scale] takes to the scene's. A point is located where it truly is, before planet flattening. A null [param texture] turns it off. At most two lights at once; Forward+ only. Materials with [code]render_mode shadows_disabled[/code] do not receive it.
+			</description>
+		</method>
 		<method name="light_directional_set_shadow_mode">
 			<return type="void" />
 			<param index="0" name="light" type="RID" />

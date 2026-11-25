@@ -184,6 +184,10 @@ uint cluster_get_range_clip_mask(uint i, uint z_min, uint z_max) {
 layout(location = 14) out vec2 point_coord_interp;
 #endif
 
+#ifdef PLANET_SHADOW_USED
+layout(location = 12) out vec3 planet_shadow_vertex_interp; // where the vertex truly is, view space
+#endif
+
 invariant gl_Position;
 
 #GLOBALS
@@ -485,6 +489,10 @@ void vertex_shader(vec3 vertex_input,
 	binormal = (read_view_matrix * vec4(binormal, 0.0)).xyz;
 	tangent = (read_view_matrix * vec4(tangent, 0.0)).xyz;
 #endif
+#endif
+
+#ifdef PLANET_SHADOW_USED
+	planet_shadow_vertex_interp = vertex;
 #endif
 
 	// Planet flattening (planet_flatten_inc.glsl): where the vertex is drawn, in this pass's view space, after everything
@@ -1041,6 +1049,41 @@ layout(location = 13) in vec4 specular_light_interp;
 
 #if defined(POINT_SIZE_USED) && defined(POINT_COORD_USED)
 layout(location = 14) in vec2 point_coord_interp;
+#endif
+
+#ifdef PLANET_SHADOW_USED
+layout(location = 12) in vec3 planet_shadow_vertex_interp;
+#include "../planet_shadow_inc.glsl"
+
+// How much of directional light i a point sees past a planet's ground: 1 for a light with no planet shadow, and out of
+// its cascades.
+float planet_shadow_light(uint i, vec3 p) {
+	uint index = directional_lights.data[i].planet_shadow;
+	if (index == PLANET_SHADOW_NONE) {
+		return 1.0;
+	}
+	vec4 anchor = directional_lights.data[i].planet_shadow_anchor;
+	vec4 east = directional_lights.data[i].planet_shadow_east;
+	vec4 north = directional_lights.data[i].planet_shadow_north;
+	vec4 up = directional_lights.data[i].planet_shadow_up;
+	float height;
+	vec2 arc = planet_shadow_arc(p, anchor, east.xyz, north.xyz, up.xyz, height);
+	vec2 a = abs(arc);
+	float m = max(a.x, a.y);
+	if (m >= 0.48 * north.w) {
+		return 1.0;
+	}
+	vec2 size = vec2(textureSize(sampler2D(planet_shadow_textures[index], SAMPLER_LINEAR_CLAMP), 0));
+	vec2 texel = vec2(2.0 / size.x, 1.0 / size.y);
+	vec4 t_near = textureLod(sampler2D(planet_shadow_textures[index], SAMPLER_LINEAR_CLAMP), planet_shadow_uv(arc, east.w, 0.0, texel), 0.0);
+	vec4 t_far = textureLod(sampler2D(planet_shadow_textures[index], SAMPLER_LINEAR_CLAMP), planet_shadow_uv(arc, north.w, 1.0, texel), 0.0);
+	float to_far = smoothstep(0.4, 0.48, m / east.w);
+	// A point counts as raised once a quarter texel, and half a metre, over the ground: the ground between texels is
+	// only as near its texels' heights as that.
+	float texel_m = mix(east.w, north.w, to_far) * texel.y / up.w;
+	float seen = planet_shadow_seen(mix(t_near, t_far, to_far), height / up.w, max(0.5, 0.25 * texel_m));
+	return mix(seen, 1.0, smoothstep(0.4, 0.48, m / north.w));
+}
 #endif
 
 //defines to keep compatibility with vertex
@@ -2705,6 +2748,11 @@ void fragment_shader(in SceneData scene_data) {
 			}
 
 			shadow = mix(1.0, shadow, directional_lights.data[i].shadow_opacity);
+#ifdef PLANET_SHADOW_USED
+			// The planet's ground's shadow, whether or not the light has a shadow map: the map holds only what stands
+			// on the ground (planet_shadow_inc.glsl).
+			shadow *= planet_shadow_light(i, planet_shadow_vertex_interp);
+#endif
 #endif
 
 			blur_shadow(shadow);
