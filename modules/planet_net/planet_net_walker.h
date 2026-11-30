@@ -763,11 +763,13 @@ struct Walker {
 	}
 
 	// Stands a walker on the first ground below a point: teleports and spawns. From inside something it
-	// looks from 20 km up instead.
+	// looks from 20 km up instead. A noclip walker (a DM) is put at the point itself, in the air: stood on the
+	// ground by the client's jump and lifted back by the server's, a DM's /goto was drawn on the ground for a
+	// round trip and then snapped up to where it asked.
 	WalkerState place(const WalkerState &p_state, const Vector3 &p_point) const {
 		const Vector3 up = up_at(p_point);
-		Vector3 on;
-		if (!cast(p_point, p_point - up * 20000.0, on) && !cast(p_point + up * 20000.0, p_point - up * 20000.0, on)) {
+		Vector3 on = p_point;
+		if (!(p_state.flags & FLAG_NOCLIP) && !cast(p_point, p_point - up * 20000.0, on) && !cast(p_point + up * 20000.0, p_point - up * 20000.0, on)) {
 			on = has_analytic() && use_terrain ? surface_point(p_point) : p_point;
 		}
 		WalkerState out = p_state;

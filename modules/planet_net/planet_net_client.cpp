@@ -888,11 +888,10 @@ void PlanetNetClient::_on_snapshot(Reader &r_reader) {
 		const uint8_t teleports = r_reader.u8();
 		if (r_reader.ok() && teleports == teleports_requested) {
 			if (teleport_restart) {
-				// The first word from after our teleport: predict afresh from it.
+				// The first word from after our teleport: predict afresh from it, a cut like the jump itself --
+				// what is between our place and the server's is not smoothed in (a teleport has no motion to hide).
 				teleport_restart = false;
-				if (predicting) {
-					smoothing += predicted.position - state.position;
-				}
+				smoothing = Vector3();
 				predicting = false;
 			}
 			_confirm(applied, state);
