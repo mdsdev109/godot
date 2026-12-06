@@ -250,6 +250,9 @@ private:
 	void _resolve_swings();
 	void _strike(uint64_t p_attacker, Entity &r_attacker, uint64_t p_target, Entity &r_target, const Vector3 &p_at, bool p_head = false);
 	void _resolve_shot(uint64_t p_attacker, Entity &r_attacker, double p_at);
+	double _shot_random();
+	uint64_t shot_rng = 0;
+	double shot_spread = 1.0;
 	void _send_cast(uint64_t p_caster, const Entity &p_entity, uint32_t p_start, const Vector3 *p_end = nullptr);
 	void _send_health(const Entity &p_entity);
 	void _send_welcome(int p_peer, uint64_t p_entity, const Transform3D *p_carry = nullptr);
@@ -580,6 +583,15 @@ public:
 	}
 	PackedVector3Array shot_path(const Vector3 &p_from, const Vector3 &p_through, double p_range) const { return walker.shot_path_points(p_from, p_through, p_range); }
 	Dictionary get_bend() const { return walker.bend_info(); }
+	// How much of a gun's spread a shot gets (1, as the game has it); 0 for a check that needs a shot exactly
+	// where it was aimed.
+	void set_shot_spread(double p_scale) { shot_spread = MAX(p_scale, 0.0); }
+	double get_shot_spread() const { return shot_spread; }
+	// An entity's aim as its clients have it (EntityState::aim): {pitch (radians, NAN not aiming), glint 0..1}.
+	Dictionary get_entity_aim(int64_t p_id) const {
+		const Entity *e = entities.getptr(uint64_t(p_id));
+		return PlanetNet::aim_info(e != nullptr ? e->state.aim : 0);
+	}
 	Vector3 get_entity_muzzle(int64_t p_id) const {
 		const Entity *e = entities.getptr(uint64_t(p_id));
 		return e != nullptr ? walker.muzzle(walker_state(*e)) : Vector3();

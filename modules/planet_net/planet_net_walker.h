@@ -151,6 +151,10 @@ struct WalkerState {
 	// shoot and when to reload, not ammunition, is the choice).
 	uint8_t weapon = WEAPON_SWORD;
 	uint8_t rounds = 0;
+	// Settling (Gun::settle_ticks): how settled its aim is, and how settled it was when it last fired -- what the
+	// server spreads that shot by.
+	uint8_t settle = 0;
+	uint8_t shot_settle = 0;
 };
 
 // The walker's state on the wire beyond position and velocity, in one place for the server's writer
@@ -187,6 +191,8 @@ inline void write_walk(W &w, const WalkerState &s) {
 	w.u8(s.ability_latch);
 	w.u8(s.weapon);
 	w.u8(s.rounds);
+	w.u8(s.settle);
+	w.u8(s.shot_settle);
 }
 
 template <typename R>
@@ -220,6 +226,17 @@ inline void read_walk(R &r, WalkerState &s) {
 	s.ability_latch = r.u8();
 	s.weapon = r.u8();
 	s.rounds = r.u8();
+	s.settle = r.u8();
+	s.shot_settle = r.u8();
+}
+
+// An aim word (Walker::aim_word) for scripts: {pitch (radians; NAN, not aiming), glint 0..1}.
+inline Dictionary aim_info(uint16_t p_word) {
+	Dictionary d;
+	const uint32_t p = p_word >> 8;
+	d["pitch"] = p == 0 ? double(NAN) : (double(p) - 1.0) / 254.0 * Math::PI - Math::PI * 0.5;
+	d["glint"] = double(p_word & 255u) / 255.0;
+	return d;
 }
 
 // The combat part of a walker state, for scripts (PlanetCharacter, PlanetNetClient).
@@ -239,6 +256,7 @@ inline Dictionary combat_of(const WalkerState &p_state) {
 	d["weapon"] = int(p_state.weapon);
 	d["rounds"] = int(p_state.rounds);
 	d["chambered"] = (p_state.flags & FLAG_CHAMBERED) != 0;
+	d["settle"] = int(p_state.settle);
 	return d;
 }
 
@@ -250,7 +268,7 @@ inline bool same_walk(const WalkerState &a, const WalkerState &b) {
 			a.stamina == b.stamina && a.rest == b.rest && a.action == b.action && a.action_ticks == b.action_ticks &&
 			a.aim == b.aim && a.buffer == b.buffer && a.buffer_ticks == b.buffer_ticks && a.poise == b.poise &&
 			a.poise_rest == b.poise_rest && a.focus == b.focus && a.ability_latch == b.ability_latch &&
-			a.weapon == b.weapon && a.rounds == b.rounds &&
+			a.weapon == b.weapon && a.rounds == b.rounds && a.settle == b.settle && a.shot_settle == b.shot_settle &&
 			std::memcmp(a.loadout, b.loadout, sizeof(a.loadout)) == 0 && std::memcmp(a.cooldown, b.cooldown, sizeof(a.cooldown)) == 0;
 }
 
@@ -405,6 +423,8 @@ struct Walker {
 	// A shot's path is cast in chords this long: they sag from the bent path by step^2/8 times the
 	// difference in curvature, 2 mm on a 5 km planet.
 	static constexpr double SHOT_STEP = 8.0;
+	// A turn sharper than this a tick (5 degrees: 150 a second) halves an aim's settle.
+	static constexpr double SETTLE_TURN_COS = 0.9961946980917455;
 	// Hit zones (Walker::shot_body): a head ball and a body capsule over the feet, lowered to LOW_ZONES of
 	// their height crouched or rolling.
 	static constexpr double HEAD_HEIGHT = 1.62;
@@ -986,6 +1006,7 @@ struct Walker {
 		}
 		out.poise = damage >= out.poise ? uint16_t(0) : uint16_t(out.poise - damage);
 		out.poise_rest = poise_rest_ticks;
+		out.settle = 0; // a hit throws the aim off
 		uint8_t reaction = REACT_NONE;
 		if (out.poise == 0) {
 			reaction = p_attack.reaction;
@@ -1168,6 +1189,35 @@ struct Walker {
 			out.set(int(k), p_points[k]);
 		}
 		return out;
+	}
+
+	// What others are told of an aim (EntityState::aim): 0 not aiming a gun; else the pitch of the way it points, as
+	// the planet is drawn round its muzzle (1 straight down .. 255 straight up), over how settled it is (0..255) --
+	// 0 for a gun that does not glint (Gun::glint). Presentation: the glint (planet-demo docs/SHOOTER.md).
+	uint16_t aim_word(const WalkerState &p_state) const {
+		const Gun &gun = moves().gun(p_state.weapon);
+		if (!gun.is_gun() || p_state.action != ACTION_AIM) {
+			return 0;
+		}
+		const Vector3 from = muzzle(p_state);
+		const Vector3 way = bend_at(from).drawn_way(from, p_state.aim);
+		if (way == Vector3()) {
+			return 0;
+		}
+		const double pitch = Math::asin(CLAMP(way.dot(up_at(p_state.position)), -1.0, 1.0));
+		const uint32_t p = 1u + uint32_t(Math::round((pitch + Math::PI * 0.5) / Math::PI * 254.0));
+		const uint32_t full = MAX(1u, uint32_t(gun.settle_ticks) * 2u);
+		const uint32_t g = gun.glint ? MIN(255u, uint32_t(p_state.settle) * 255u / full) : 0u;
+		return uint16_t((MIN(p, 255u) << 8) | g);
+	}
+
+	// The way a line drawn straight from `p_from` goes to pass through `p_through`, as the planet is drawn round
+	// `p_from` (Bend::drawn_way).
+	Vector3 drawn_way(const Vector3 &p_from, const Vector3 &p_through) const { return bend_at(p_from).drawn_way(p_from, p_through); }
+
+	// A shot's path from `p_from` along the drawn way `p_way` (shot_path's, turned by a spread).
+	void shot_path_along(const Vector3 &p_from, const Vector3 &p_way, double p_range, LocalVector<Vector3> &r_points) const {
+		bend_at(p_from).path_along(p_from, p_way, p_range, SHOT_STEP, r_points);
 	}
 
 	// Whether a body is drawn low for a shot: crouched, or rolling.
@@ -1415,9 +1465,18 @@ struct Walker {
 				} else if ((p_input.buttons & BUTTON_AIM) && moves().gun(p_state.weapon).is_gun()) {
 					// Aiming, for as long as it is held: slow, facing the way of yaw (the camera's), crouched or not.
 					const Move &aim = moves().get(ACTION_AIM);
+					const Gun &gun = moves().gun(p_state.weapon);
 					out.action = ACTION_AIM;
 					out.action_ticks = p_state.action == ACTION_AIM ? uint8_t(MIN(255, p_state.action_ticks + 1)) : 1;
 					_ground(out, p_state, up, _ease(vh, wish * (crouched ? crouch_speed : speed) * aim.steer, p_dt), p_dt);
+					// Settling: 2 a tick standing, 1 moving, to its full; a hard turn (over SETTLE_TURN a tick) halves it.
+					uint32_t settle = p_state.action == ACTION_AIM ? uint32_t(p_state.settle) + (moving ? 1u : 2u) : 0u;
+					if (p_state.action == ACTION_AIM && _facing(p_state, up).dot(forward) < SETTLE_TURN_COS) {
+						settle /= 2u;
+					}
+					out.settle = uint8_t(MIN(settle, uint32_t(MIN(255, 2 * int(gun.settle_ticks)))));
+					// Where it is aimed, as it is aimed: the point under the crosshair (the input's aim), or ahead.
+					out.aim = p_state.position + (p_input.aim.length_squared() > 1e-6 ? p_input.aim : forward * moves().get(gun.fire).range);
 					if (out.mode == MODE_GROUND) {
 						out.rotation = facing_rotation(forward, up);
 					}
@@ -1457,6 +1516,9 @@ struct Walker {
 			out.action_ticks = 0;
 		}
 		_rest(out, spent);
+		if (out.action != ACTION_AIM) {
+			out.settle = 0; // settled only while aiming
+		}
 		const Gun &held = moves().gun(out.weapon);
 		const bool keeps_crouch = out.action == ACTION_NONE || out.action == ACTION_AIM ||
 				(held.is_gun() && (out.action == held.fire || out.action == held.cycle || out.action == held.reload));
@@ -1662,6 +1724,8 @@ private:
 			}
 			r_out.rounds = r_out.rounds > 0 ? uint8_t(r_out.rounds - 1) : uint8_t(0);
 			r_out.flags &= ~FLAG_CHAMBERED;
+			r_out.shot_settle = p_in.settle; // the server spreads the shot by it
+			r_out.settle = 0;
 		}
 		if (m.shape == SHAPE_AREA) {
 			// Where it lands: the aim, flattened and kept within range; with none, straight ahead.

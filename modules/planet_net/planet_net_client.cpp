@@ -1054,6 +1054,11 @@ int PlanetNetClient::get_entity_pose(int64_t p_id) const {
 	return _sample(uint64_t(p_id), e) ? int(e.pose) : 0;
 }
 
+Dictionary PlanetNetClient::get_entity_aim(int64_t p_id) const {
+	EntityState e;
+	return PlanetNet::aim_info(_sample(uint64_t(p_id), e) ? e.aim : 0);
+}
+
 int64_t PlanetNetClient::get_entity_look(int64_t p_id) const {
 	EntityState e;
 	return _sample(uint64_t(p_id), e) ? int64_t(e.look) : 0;
@@ -1144,6 +1149,8 @@ void PlanetNetClient::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("trace_path", "points"), &PlanetNetClient::trace_path);
 	ClassDB::bind_method(D_METHOD("get_predicted_muzzle"), &PlanetNetClient::get_predicted_muzzle);
 	ClassDB::bind_method(D_METHOD("get_bend"), &PlanetNetClient::get_bend);
+	ClassDB::bind_method(D_METHOD("drawn_way", "from", "through"), &PlanetNetClient::drawn_way);
+	ClassDB::bind_method(D_METHOD("get_entity_aim", "id"), &PlanetNetClient::get_entity_aim);
 	ClassDB::bind_method(D_METHOD("is_inside", "point"), &PlanetNetClient::is_inside);
 	ClassDB::bind_method(D_METHOD("get_predicted_rotation"), &PlanetNetClient::get_predicted_rotation);
 	ClassDB::bind_method(D_METHOD("get_predicted_display_position"), &PlanetNetClient::get_predicted_display_position);

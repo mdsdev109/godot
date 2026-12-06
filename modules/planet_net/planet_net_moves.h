@@ -236,6 +236,14 @@ struct Gun {
 	uint8_t reload = ACTION_NONE;
 	uint8_t capacity = 0; // rounds in the gun
 	uint8_t load = 0; // rounds a reload puts in at most (never short of them)
+	// Settling (planet-demo docs/SHOOTER.md, "Settling and the glint"): aiming, the walker's settle builds 2 a tick
+	// standing, 1 moving, to 2 * settle_ticks; a shot spreads from spread_max (just shouldered) to spread_min
+	// (settled), radians, drawn by the server. `glint`: a settled aim shows a glint toward where it points -- the
+	// gun's to say (the user, 2026-12-05: "customizable what the glint shows for ... default to shown for all").
+	uint8_t settle_ticks = 15;
+	double spread_max = 0.05;
+	double spread_min = 0.0015;
+	bool glint = true;
 
 	bool is_gun() const { return fire != ACTION_NONE; }
 };
@@ -553,6 +561,10 @@ struct MoveTable {
 		bolt.reload = ACTION_RELOAD_BOLT;
 		bolt.capacity = 5;
 		bolt.load = 5;
+		bolt.settle_ticks = 15; // half a second standing
+		bolt.spread_max = 0.05; // 5 m at 100 m, just shouldered
+		bolt.spread_min = 0.0003; // 3 cm at 100 m, 45 cm at 1.5 km, settled
+		bolt.glint = true;
 		t.guns[WEAPON_SWORD].name = "sword";
 
 		t.hash = t.compute_hash();
@@ -626,6 +638,10 @@ struct MoveTable {
 			u(g.reload);
 			u(g.capacity);
 			u(g.load);
+			u(g.settle_ticks);
+			d(g.spread_max);
+			d(g.spread_min);
+			u(g.glint);
 		}
 		return h;
 	}

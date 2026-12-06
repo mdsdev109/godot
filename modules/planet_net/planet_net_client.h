@@ -359,6 +359,9 @@ public:
 	Dictionary trace_path(const PackedVector3Array &p_points) const { return walker.trace_points(p_points); }
 	Vector3 get_predicted_muzzle() const { return walker.muzzle(predicted); }
 	Dictionary get_bend() const { return walker.bend_info(); }
+	Vector3 drawn_way(const Vector3 &p_from, const Vector3 &p_through) const { return walker.drawn_way(p_from, p_through); }
+	// Another entity's aim, as the server says it: {pitch (radians; NAN, not aiming a gun), glint 0..1}.
+	Dictionary get_entity_aim(int64_t p_id) const;
 	// For drawing: between the last two predicted ticks by this frame's place between them (a tick behind
 	// the newest). The game's decisions take the newest, get_predicted_position.
 	Vector3 get_predicted_display_position() const;

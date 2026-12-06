@@ -502,8 +502,28 @@ void PlanetNetServer::_resolve_shot(uint64_t p_attacker, Entity &r_attacker, dou
 	const WalkerState shooter = walker_state(r_attacker);
 	const Move &m = moves().get(shooter.action);
 	const Vector3 from = walker.muzzle(shooter);
+	// Spread by how settled the aim was (Gun::spread_*), drawn here from the server's own numbers: a client
+	// predicts everything else of a shot, never this, so it cannot aim to cancel it.
+	const Gun &gun = moves().gun(shooter.weapon);
+	const double settled = CLAMP(double(shooter.shot_settle) / MAX(1.0, 2.0 * double(gun.settle_ticks)), 0.0, 1.0);
+	const double spread = (gun.spread_max + (gun.spread_min - gun.spread_max) * settled) * shot_spread;
+	Vector3 way = walker.drawn_way(from, shooter.aim);
+	if (way == Vector3()) {
+		way = -walker.up_at(from);
+	}
+	if (spread > 0.0) {
+		Vector3 e1 = way.cross(walker.up_at(from));
+		if (e1.length_squared() < 1e-12) {
+			e1 = way.cross(Vector3(1, 0, 0));
+		}
+		e1.normalize();
+		const Vector3 e2 = e1.cross(way).normalized();
+		const double r = spread * Math::sqrt(_shot_random());
+		const double a = Math::TAU * _shot_random();
+		way = (way + e1 * (r * Math::cos(a)) + e2 * (r * Math::sin(a))).normalized();
+	}
 	LocalVector<Vector3> path;
-	walker.shot_path(from, shooter.aim, m.range, path);
+	walker.shot_path_along(from, way, m.range, path);
 	Vector3 ground_on;
 	int ground_chord = -1;
 	const bool ground = walker.trace(path, ground_on, nullptr, ground_chord);
@@ -579,6 +599,17 @@ void PlanetNetServer::_resolve_shot(uint64_t p_attacker, Entity &r_attacker, dou
 	shot["ground"] = best == 0 && ground;
 	shot["tick"] = int(tick);
 	emit_signal(SNAME("shot"), shot);
+}
+
+// Uniform in [0, 1): the server's own, for a shot's spread (xorshift64*, seeded from the clock at start).
+double PlanetNetServer::_shot_random() {
+	if (shot_rng == 0) {
+		shot_rng = uint64_t(OS::get_singleton()->get_ticks_usec()) * 0x9E3779B97F4A7C15ull | 1u;
+	}
+	shot_rng ^= shot_rng >> 12;
+	shot_rng ^= shot_rng << 25;
+	shot_rng ^= shot_rng >> 27;
+	return double((shot_rng * 0x2545F4914F6CDD1Dull) >> 11) * (1.0 / 9007199254740992.0);
 }
 
 void PlanetNetServer::_strike(uint64_t p_attacker, Entity &r_attacker, uint64_t p_target, Entity &r_target, const Vector3 &p_at, bool p_head) {
@@ -1477,6 +1508,8 @@ void PlanetNetServer::_step() {
 	walker.body_radii.clear();
 	_resolve_swings();
 	for (KeyValue<uint64_t, Entity> &E : entities) {
+		// An aim, for every client to draw its glint by (Walker::aim_word).
+		E.value.state.aim = has_walker(E.value) ? walker.aim_word(walker_state(E.value)) : 0;
 		_record_history(E.value);
 		const uint32_t key = regions.key_of(E.value.state.position);
 		if (!E.value.indexed || key != E.value.region) {
@@ -2427,6 +2460,10 @@ void PlanetNetServer::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("set_bend", "ground_radius", "radius", "sea_radius", "fade_start", "fade_end"), &PlanetNetServer::set_bend);
 	ClassDB::bind_method(D_METHOD("shot_path", "from", "through", "range"), &PlanetNetServer::shot_path);
 	ClassDB::bind_method(D_METHOD("get_bend"), &PlanetNetServer::get_bend);
+	ClassDB::bind_method(D_METHOD("set_shot_spread", "scale"), &PlanetNetServer::set_shot_spread);
+	ClassDB::bind_method(D_METHOD("get_shot_spread"), &PlanetNetServer::get_shot_spread);
+	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "shot_spread"), "set_shot_spread", "get_shot_spread");
+	ClassDB::bind_method(D_METHOD("get_entity_aim", "id"), &PlanetNetServer::get_entity_aim);
 	ClassDB::bind_method(D_METHOD("set_entity_look", "id", "look"), &PlanetNetServer::set_entity_look);
 	ClassDB::bind_method(D_METHOD("get_entity_look", "id"), &PlanetNetServer::get_entity_look);
 	ClassDB::bind_method(D_METHOD("get_entity_muzzle", "id"), &PlanetNetServer::get_entity_muzzle);

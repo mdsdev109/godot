@@ -60,7 +60,7 @@ constexpr int CHANNEL_STATE = 1;
 constexpr int CHANNEL_WORLD = 2;
 constexpr int CHANNEL_COUNT = 3;
 
-constexpr uint16_t PROTOCOL_VERSION = 26; // 26: a shot's cast says where it stopped
+constexpr uint16_t PROTOCOL_VERSION = 27; // 27: settling -- an aim's pitch and settle on every entity, for its glint
 
 enum MessageType : uint8_t {
 	MSG_HELLO = 1, // client -> server: u16 version, u8 flags (HelloFlags), u16 n, n bytes of player key
@@ -153,6 +153,8 @@ struct EntityState {
 	// How a player is drawn: what it chose (the game packs its body, clothes and colours into it,
 	// CharacterAvatar.pack_look); the server keeps it and passes it on without reading it. 0: unset.
 	uint64_t look = 0;
+	// An aim, for drawing its glint (Walker::aim_word): pitch << 8 | how settled; 0 not aiming a gun.
+	uint16_t aim = 0;
 };
 
 // ---------------------------------------------------------------- regions
@@ -276,6 +278,7 @@ struct Wire {
 	uint16_t velocity[3] = { 0, 0, 0 };
 	uint16_t pose = 0;
 	uint64_t look = 0;
+	uint16_t aim = 0;
 
 	static Wire encode(const EntityState &p_state, const Regions &p_regions) {
 		Wire w;
@@ -292,6 +295,7 @@ struct Wire {
 		w.velocity[2] = Math::make_half_float(float(p_state.velocity.z));
 		w.pose = p_state.pose;
 		w.look = p_state.look;
+		w.aim = p_state.aim;
 		return w;
 	}
 
@@ -305,6 +309,7 @@ struct Wire {
 		s.velocity = Vector3(Math::half_to_float(velocity[0]), Math::half_to_float(velocity[1]), Math::half_to_float(velocity[2]));
 		s.pose = pose;
 		s.look = look;
+		s.aim = aim;
 		return s;
 	}
 };
@@ -322,6 +327,7 @@ enum RecordFlags : uint8_t {
 	RECORD_VELOCITY = 1 << 4,
 	RECORD_POSE = 1 << 5,
 	RECORD_LOOK = 1 << 6, // only when it changes: a look is chosen once
+	RECORD_AIM = 1 << 7, // an aim's pitch and settle (EntityState::aim)
 };
 
 // ---------------------------------------------------------------- byte streams
@@ -367,7 +373,7 @@ public:
 	bool record(uint16_t p_handle, uint64_t p_id, const Wire &p_now, const Wire *p_base, uint8_t p_age) {
 		uint8_t flags = 0;
 		if (p_base == nullptr) {
-			flags = RECORD_FULL | RECORD_KIND | RECORD_POSITION | RECORD_ROTATION | RECORD_VELOCITY | RECORD_POSE | RECORD_LOOK;
+			flags = RECORD_FULL | RECORD_KIND | RECORD_POSITION | RECORD_ROTATION | RECORD_VELOCITY | RECORD_POSE | RECORD_LOOK | RECORD_AIM;
 		} else {
 			if (p_now.type != p_base->type || p_now.frame != p_base->frame) {
 				flags |= RECORD_KIND;
@@ -386,6 +392,9 @@ public:
 			}
 			if (p_now.look != p_base->look) {
 				flags |= RECORD_LOOK;
+			}
+			if (p_now.aim != p_base->aim) {
+				flags |= RECORD_AIM;
 			}
 			if (flags == 0) {
 				return false;
@@ -421,6 +430,9 @@ public:
 		}
 		if (flags & RECORD_LOOK) {
 			u64(p_now.look);
+		}
+		if (flags & RECORD_AIM) {
+			u16(p_now.aim);
 		}
 		return true;
 	}
@@ -518,6 +530,9 @@ public:
 		}
 		if (p_flags & RECORD_LOOK) {
 			r_wire.look = u64();
+		}
+		if (p_flags & RECORD_AIM) {
+			r_wire.aim = u16();
 		}
 	}
 
