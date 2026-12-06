@@ -347,6 +347,17 @@ public:
 	// From the predicted player's feet, as the server judges it from the player's.
 	bool can_cast_at(const Vector3 &p_point) const { return walker.can_cast_from(predicted.position, p_point); }
 	bool is_inside(const Vector3 &p_point) const { return walker.inside(p_point); }
+	// Guns (planet-demo docs/SHOOTER.md): the bend shots take, as the server's (set_bend there); a shot's path
+	// from a muzzle through a point; a line drawn straight from an eye flattened by `amount` -- the camera's,
+	// for what is under the crosshair; the first surface along a path, {point, normal, chord} or {}; and where
+	// the predicted player's shot would start.
+	void set_bend(double p_ground_radius, double p_radius, double p_sea_radius, double p_fade_start, double p_fade_end) {
+		walker.set_bend(p_ground_radius, p_radius, p_sea_radius, p_fade_start, p_fade_end);
+	}
+	PackedVector3Array shot_path(const Vector3 &p_from, const Vector3 &p_through, double p_range) const { return walker.shot_path_points(p_from, p_through, p_range); }
+	PackedVector3Array drawn_path(const Vector3 &p_eye, const Vector3 &p_dir, double p_range, double p_amount) const { return walker.drawn_path_points(p_eye, p_dir, p_range, p_amount); }
+	Dictionary trace_path(const PackedVector3Array &p_points) const { return walker.trace_points(p_points); }
+	Vector3 get_predicted_muzzle() const { return walker.muzzle(predicted); }
 	// For drawing: between the last two predicted ticks by this frame's place between them (a tick behind
 	// the newest). The game's decisions take the newest, get_predicted_position.
 	Vector3 get_predicted_display_position() const;

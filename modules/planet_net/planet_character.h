@@ -132,6 +132,36 @@ public:
 	bool can_cast_at(const Vector3 &p_point) const { return walker.can_cast_from(state.position, p_point); }
 	// Whether a point is inside the solid the walker moves on.
 	bool is_inside(const Vector3 &p_point) const { return walker.inside(p_point); }
+	// Guns (planet-demo docs/SHOOTER.md), as PlanetNetClient's and the server's: the bend, a shot's path, a line
+	// drawn straight from an eye flattened by `amount`, the first surface along a path, the muzzle; what is
+	// carried, and a shot judged against a body's hit zones (Walker::shot_body): the fraction along a-b, -1
+	// for none, with whether the head was met first.
+	void set_bend(double p_ground_radius, double p_radius, double p_sea_radius, double p_fade_start, double p_fade_end) {
+		walker.set_bend(p_ground_radius, p_radius, p_sea_radius, p_fade_start, p_fade_end);
+	}
+	PackedVector3Array shot_path(const Vector3 &p_from, const Vector3 &p_through, double p_range) const { return walker.shot_path_points(p_from, p_through, p_range); }
+	PackedVector3Array drawn_path(const Vector3 &p_eye, const Vector3 &p_dir, double p_range, double p_amount) const { return walker.drawn_path_points(p_eye, p_dir, p_range, p_amount); }
+	Dictionary trace_path(const PackedVector3Array &p_points) const { return walker.trace_points(p_points); }
+	Vector3 get_muzzle() const { return walker.muzzle(state); }
+	void set_weapon(int p_weapon, int p_rounds, int p_carried) {
+		const uint8_t w = uint8_t(CLAMP(p_weapon, 0, PlanetNet::WEAPON_COUNT - 1));
+		state.weapon = w;
+		state.rounds = uint8_t(CLAMP(p_rounds, 0, int(PlanetNet::moves().gun(w).capacity)));
+		state.carried = uint16_t(CLAMP(p_carried, 0, 65535));
+		if (state.rounds > 0) {
+			state.flags |= PlanetNet::FLAG_CHAMBERED;
+		} else {
+			state.flags &= ~PlanetNet::FLAG_CHAMBERED;
+		}
+	}
+	Dictionary shot_body(const Vector3 &p_a, const Vector3 &p_b, const Vector3 &p_feet, bool p_low) const {
+		bool head = false;
+		const double f = PlanetNet::Walker::shot_body(p_a, p_b, p_feet, walker.up_at(p_feet), p_low, head);
+		Dictionary d;
+		d["along"] = f;
+		d["head"] = head;
+		return d;
+	}
 
 	// Stands the character on the ground at a point.
 	void place(const Vector3 &p_point) { state = walker.place(state, p_point); }
@@ -223,6 +253,20 @@ public:
 		d["damage"] = damage;
 		return d;
 	}
+	// A shot by `p_attacker`'s move landing on this character, in the head or not (Walker::shot_strike).
+	// {result, reaction, damage}.
+	Dictionary receive_shot(const Ref<PlanetCharacter> &p_attacker, bool p_head) {
+		Dictionary d;
+		ERR_FAIL_COND_V(p_attacker.is_null(), d);
+		uint8_t reaction = PlanetNet::ACTION_NONE;
+		int damage = 0;
+		const uint8_t result = walker.shot_strike(p_attacker->state, state, p_head, reaction, damage);
+		d["result"] = int(result);
+		d["reaction"] = int(reaction);
+		d["damage"] = damage;
+		return d;
+	}
+	bool is_low() const { return PlanetNet::Walker::low_body(state); }
 	// Down for good (ACTION_DEATH) or up again: the owner of the body decides when it dies.
 	// Never climbs (FLAG_NO_CLIMB): walls stop it, as an unclimbable face stops anyone. An NPC's.
 	void set_no_climb(bool p_no) {

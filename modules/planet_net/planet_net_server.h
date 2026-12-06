@@ -219,6 +219,7 @@ private:
 	HashMap<int, double> solid_types;
 	int32_t player_health = 100;
 	uint64_t hits_resolved = 0;
+	uint64_t shots_resolved = 0;
 	HashMap<uint32_t, LocalVector<uint64_t>> region_index;
 	PlanetNet::Regions regions;
 	uint16_t server_id = 1;
@@ -247,7 +248,8 @@ private:
 	void _send_snapshot(int p_peer, Client &r_client);
 	void _record_history(Entity &r_entity);
 	void _resolve_swings();
-	void _strike(uint64_t p_attacker, Entity &r_attacker, uint64_t p_target, Entity &r_target, const Vector3 &p_at);
+	void _strike(uint64_t p_attacker, Entity &r_attacker, uint64_t p_target, Entity &r_target, const Vector3 &p_at, bool p_head = false);
+	void _resolve_shot(uint64_t p_attacker, Entity &r_attacker, double p_at);
 	void _send_cast(uint64_t p_caster, const Entity &p_entity, uint32_t p_start);
 	void _send_health(const Entity &p_entity);
 	void _send_welcome(int p_peer, uint64_t p_entity, const Transform3D *p_carry = nullptr);
@@ -546,6 +548,31 @@ public:
 	}
 	// A player's abilities, by move id per slot (0: empty). Its client predicts with them from the next
 	// snapshot on.
+	// What an entity carries (PlanetNet::WeaponKind: 0 the sword, 1 the bolt-action rifle), the rounds in it
+	// (at most its capacity; one chambered if any) and the rounds carried besides (planet-demo docs/SHOOTER.md).
+	void set_entity_weapon(int64_t p_id, int p_weapon, int p_rounds, int p_carried) {
+		Entity *e = entities.getptr(uint64_t(p_id));
+		ERR_FAIL_NULL(e);
+		const PlanetNet::Gun &gun = PlanetNet::moves().gun(uint8_t(CLAMP(p_weapon, 0, PlanetNet::WEAPON_COUNT - 1)));
+		e->walk.weapon = uint8_t(CLAMP(p_weapon, 0, PlanetNet::WEAPON_COUNT - 1));
+		e->walk.rounds = uint8_t(CLAMP(p_rounds, 0, int(gun.capacity)));
+		e->walk.carried = uint16_t(CLAMP(p_carried, 0, 65535));
+		if (e->walk.rounds > 0) {
+			e->walk.flags |= PlanetNet::FLAG_CHAMBERED;
+		} else {
+			e->walk.flags &= ~PlanetNet::FLAG_CHAMBERED;
+		}
+	}
+	// The bend shots take on a planet drawn flattened (PlanetNet::Walker::bend_at; planet-demo docs/SHOOTER.md):
+	// the game's flattening, which clients draw with. ground_radius 0: straight.
+	void set_bend(double p_ground_radius, double p_radius, double p_sea_radius, double p_fade_start, double p_fade_end) {
+		walker.set_bend(p_ground_radius, p_radius, p_sea_radius, p_fade_start, p_fade_end);
+	}
+	PackedVector3Array shot_path(const Vector3 &p_from, const Vector3 &p_through, double p_range) const { return walker.shot_path_points(p_from, p_through, p_range); }
+	Vector3 get_entity_muzzle(int64_t p_id) const {
+		const Entity *e = entities.getptr(uint64_t(p_id));
+		return e != nullptr ? walker.muzzle(walker_state(*e)) : Vector3();
+	}
 	void set_entity_loadout(int64_t p_id, const PackedInt32Array &p_moves) {
 		Entity *e = entities.getptr(uint64_t(p_id));
 		ERR_FAIL_NULL(e);

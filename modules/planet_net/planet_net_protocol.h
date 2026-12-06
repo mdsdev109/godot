@@ -60,7 +60,7 @@ constexpr int CHANNEL_STATE = 1;
 constexpr int CHANNEL_WORLD = 2;
 constexpr int CHANNEL_COUNT = 3;
 
-constexpr uint16_t PROTOCOL_VERSION = 24; // 24: a zone's gravity with its down
+constexpr uint16_t PROTOCOL_VERSION = 25; // 25: guns -- the weapon and its rounds in the walker's state
 
 enum MessageType : uint8_t {
 	MSG_HELLO = 1, // client -> server: u16 version, u8 flags (HelloFlags), u16 n, n bytes of player key
@@ -91,7 +91,8 @@ enum MessageType : uint8_t {
 	//          (WalkerAction), u16 damage, u16 health left, f64 x3 where the target was struck,
 	//          u8 the reaction move it caused (0: none -- its poise took it)
 	MSG_CAST, // server -> client, control: u64 caster, u8 move, f64 x3 where it lands, u32 tick it started.
-	//           An aimed move (SHAPE_AREA) begun, for drawing its area through the windup.
+	//           An aimed move (SHAPE_AREA) begun, for drawing its area through the windup; or a shot fired
+	//           (SHAPE_SHOT), the point it was aimed through, for drawing its path.
 	MSG_HEALTH, // server -> client, control: u16 health, u16 health max. The player's own, when it changes.
 	MSG_COMMAND, // client -> server, control: text (u16 n, n bytes UTF-8, at most MAX_COMMAND). A line typed
 	//              at the console, raw: parsing, routing and permissions are the server's scripts'

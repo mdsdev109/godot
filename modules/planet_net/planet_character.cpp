@@ -79,6 +79,9 @@ Dictionary PlanetCharacter::get_move_info(int p_id) {
 	d["radius"] = m.radius;
 	d["range"] = m.range;
 	d["damage"] = int(m.damage);
+	d["head_damage"] = int(m.head_damage);
+	d["chamber_at"] = int(m.chamber_at);
+	d["load_at"] = int(m.load_at);
 	d["poise_damage"] = int(m.poise_damage);
 	d["reaction"] = int(m.reaction);
 	Array cancels;
@@ -96,6 +99,15 @@ Dictionary PlanetCharacter::get_move_info(int p_id) {
 
 void PlanetCharacter::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("set_field", "field"), &PlanetCharacter::set_field);
+	ClassDB::bind_method(D_METHOD("set_bend", "ground_radius", "radius", "sea_radius", "fade_start", "fade_end"), &PlanetCharacter::set_bend);
+	ClassDB::bind_method(D_METHOD("shot_path", "from", "through", "range"), &PlanetCharacter::shot_path);
+	ClassDB::bind_method(D_METHOD("drawn_path", "eye", "dir", "range", "amount"), &PlanetCharacter::drawn_path);
+	ClassDB::bind_method(D_METHOD("trace_path", "points"), &PlanetCharacter::trace_path);
+	ClassDB::bind_method(D_METHOD("get_muzzle"), &PlanetCharacter::get_muzzle);
+	ClassDB::bind_method(D_METHOD("set_weapon", "weapon", "rounds", "carried"), &PlanetCharacter::set_weapon);
+	ClassDB::bind_method(D_METHOD("shot_body", "a", "b", "feet", "low"), &PlanetCharacter::shot_body);
+	ClassDB::bind_method(D_METHOD("receive_shot", "attacker", "head"), &PlanetCharacter::receive_shot);
+	ClassDB::bind_method(D_METHOD("is_low"), &PlanetCharacter::is_low);
 	ClassDB::bind_method(D_METHOD("get_field"), &PlanetCharacter::get_field);
 	ClassDB::bind_method(D_METHOD("set_planet_radius", "radius"), &PlanetCharacter::set_planet_radius);
 	ClassDB::bind_method(D_METHOD("get_planet_radius"), &PlanetCharacter::get_planet_radius);

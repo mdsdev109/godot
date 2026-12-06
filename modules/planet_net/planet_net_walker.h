@@ -38,6 +38,7 @@
 // branches, no state that is not in WalkerState.
 
 #include "core/math/planet_det_math.h"
+#include "planet_bend.h"
 #include "planet_net_moves.h"
 #include "core/math/quaternion.h"
 #include "core/math/transform_3d.h"
@@ -47,6 +48,7 @@
 #include "core/templates/local_vector.h"
 #include "core/variant/array.h"
 #include "core/variant/dictionary.h"
+#include "core/variant/variant.h"
 #include "scene/resources/3d/planet_field_3d.h"
 #include "servers/physics_3d/direct_states/physics_direct_space_state_3d.h"
 #include "servers/physics_3d/physics_server_3d.h"
@@ -75,6 +77,8 @@ enum WalkerFlag : uint8_t {
 	// up and down by jump and let-go, never struck, never in anyone's way. Kept, like FLAG_NO_CLIMB: the
 	// server sets it.
 	FLAG_NOCLIP = 16,
+	// A gun's round in the chamber: a press fires it. Set by a move's chamber_at (planet_net_moves.h).
+	FLAG_CHAMBERED = 32,
 };
 
 enum WalkerButton : uint16_t {
@@ -87,6 +91,8 @@ enum WalkerButton : uint16_t {
 	BUTTON_BLOCK = 64, // held: guard
 	BUTTON_LOCK = 128, // held: face the way of `yaw` (a locked-on target) rather than the way it moves
 	BUTTON_CROUCH = 256, // pressed: crouch, or stand up (FLAG_CROUCH)
+	BUTTON_AIM = 512, // held, with a gun: aim (ACTION_AIM); a light press then fires
+	BUTTON_RELOAD = 1024, // pressed, with a gun: reload it
 };
 
 // What the walker is doing on top of its mode is a move: WalkerAction, in planet_net_moves.h.
@@ -140,6 +146,11 @@ struct WalkerState {
 	uint8_t loadout[ABILITY_SLOTS] = { ACTION_EMBER, ACTION_GUST, ACTION_SLAM, 0, 0, 0 };
 	uint16_t cooldown[ABILITY_SLOTS] = {};
 	uint8_t ability_latch = 0;
+	// What it carries (WeaponKind), the rounds in it -- the chambered one among them (FLAG_CHAMBERED) --
+	// and the rounds carried besides (planet-demo docs/SHOOTER.md).
+	uint8_t weapon = WEAPON_SWORD;
+	uint8_t rounds = 0;
+	uint16_t carried = 0;
 };
 
 // The walker's state on the wire beyond position and velocity, in one place for the server's writer
@@ -174,6 +185,9 @@ inline void write_walk(W &w, const WalkerState &s) {
 		w.u16(s.cooldown[k]);
 	}
 	w.u8(s.ability_latch);
+	w.u8(s.weapon);
+	w.u8(s.rounds);
+	w.u16(s.carried);
 }
 
 template <typename R>
@@ -205,6 +219,9 @@ inline void read_walk(R &r, WalkerState &s) {
 		s.cooldown[k] = r.u16();
 	}
 	s.ability_latch = r.u8();
+	s.weapon = r.u8();
+	s.rounds = r.u8();
+	s.carried = r.u16();
 }
 
 // The combat part of a walker state, for scripts (PlanetCharacter, PlanetNetClient).
@@ -221,6 +238,10 @@ inline Dictionary combat_of(const WalkerState &p_state) {
 	d["loadout"] = loadout;
 	d["cooldowns"] = cooldowns;
 	d["aim"] = p_state.aim;
+	d["weapon"] = int(p_state.weapon);
+	d["rounds"] = int(p_state.rounds);
+	d["carried"] = int(p_state.carried);
+	d["chambered"] = (p_state.flags & FLAG_CHAMBERED) != 0;
 	return d;
 }
 
@@ -232,6 +253,7 @@ inline bool same_walk(const WalkerState &a, const WalkerState &b) {
 			a.stamina == b.stamina && a.rest == b.rest && a.action == b.action && a.action_ticks == b.action_ticks &&
 			a.aim == b.aim && a.buffer == b.buffer && a.buffer_ticks == b.buffer_ticks && a.poise == b.poise &&
 			a.poise_rest == b.poise_rest && a.focus == b.focus && a.ability_latch == b.ability_latch &&
+			a.weapon == b.weapon && a.rounds == b.rounds && a.carried == b.carried &&
 			std::memcmp(a.loadout, b.loadout, sizeof(a.loadout)) == 0 && std::memcmp(a.cooldown, b.cooldown, sizeof(a.cooldown)) == 0;
 }
 
@@ -370,6 +392,30 @@ struct Walker {
 	// How near its end a sight line may meet something and still see: the line to a point just over the
 	// ground skims it, and a bump just short of the point is no wall.
 	double sight_slack = 0.75;
+	// Guns (planet-demo docs/SHOOTER.md). The muzzle, where a shot starts: over the feet and out to the right
+	// of the way the body faces, at the shoulder a rifle is held to.
+	double muzzle_height = 1.45;
+	double muzzle_side = 0.22;
+	// The bend (planet_bend.h): a shot runs straight as the planet is drawn flattened round its muzzle --
+	// onto `bend_ground_radius` from the true `bend_radius`, wholly below `bend_fade_start` over the sea
+	// (`bend_sea_radius` from the centre), not at all above `bend_fade_end` -- the game's own flattening
+	// (gpu_world._drive_flatten). bend_ground_radius 0: shots straight, as in a level or on a large planet.
+	double bend_ground_radius = 0.0;
+	double bend_radius = 0.0;
+	double bend_sea_radius = 0.0;
+	double bend_fade_start = 40.0;
+	double bend_fade_end = 900.0;
+	// A shot's path is cast in chords this long: they sag from the bent path by step^2/8 times the
+	// difference in curvature, 2 mm on a 5 km planet.
+	static constexpr double SHOT_STEP = 8.0;
+	// Hit zones (Walker::shot_body): a head ball and a body capsule over the feet, lowered to LOW_ZONES of
+	// their height crouched or rolling.
+	static constexpr double HEAD_HEIGHT = 1.62;
+	static constexpr double HEAD_RADIUS = 0.15;
+	static constexpr double TRUNK_FROM = 0.2;
+	static constexpr double TRUNK_TO = 1.3;
+	static constexpr double TRUNK_RADIUS = 0.27;
+	static constexpr double LOW_ZONES = 0.6;
 
 	// Down.
 	Vector3 gravity_centre;
@@ -1019,6 +1065,204 @@ struct Walker {
 		return -_facing(p_state, up).dot(d.normalized()) >= Math::cos(Math::deg_to_rad(back_arc));
 	}
 
+	// Guns (planet-demo docs/SHOOTER.md).
+
+	// Where a shot from `p_state` starts.
+	Vector3 muzzle(const WalkerState &p_state) const {
+		const Vector3 up = up_at(p_state.position);
+		return p_state.position + up * muzzle_height + _facing(p_state, up).cross(up) * muzzle_side;
+	}
+
+	// The planet as drawn round an eye at `p_eye`, flattened as the game draws it there.
+	Bend bend_at(const Vector3 &p_eye) const {
+		Bend b;
+		b.centre = gravity_centre;
+		b.radius = bend_radius;
+		b.drawn = bend_radius;
+		if (bend_ground_radius > 0.0 && bend_radius > 0.0 && uniform_down.length_squared() == 0.0) {
+			const double over_sea = (p_eye - gravity_centre).length() - bend_sea_radius;
+			b.drawn = Bend::drawn_for(bend_radius, bend_ground_radius, Bend::amount_at(over_sea, bend_fade_start, bend_fade_end));
+		}
+		return b;
+	}
+
+	// A shot's path from `p_from` through `p_through` out to `p_range`, as true points every SHOT_STEP: the
+	// line straight as the planet is drawn round `p_from`, so a shot that looks straight bends down with the
+	// planet, and passes through the point it was aimed at.
+	void shot_path(const Vector3 &p_from, const Vector3 &p_through, double p_range, LocalVector<Vector3> &r_points) const {
+		const Bend b = bend_at(p_from);
+		Vector3 way = b.drawn_way(p_from, p_through);
+		if (way == Vector3()) {
+			way = -up_at(p_from);
+		}
+		b.path_along(p_from, way, p_range, SHOT_STEP, r_points);
+	}
+
+	// The first surface along a path of points -- the analytic ground, a collider -- and the chord it is in
+	// (from point r_chord to the next); false for none.
+	bool trace(const LocalVector<Vector3> &p_points, Vector3 &r_on, Vector3 *r_normal, int &r_chord) const {
+		for (uint32_t k = 0; k + 1 < p_points.size(); ++k) {
+			if (cast(p_points[k], p_points[k + 1], r_on, r_normal)) {
+				r_chord = int(k);
+				return true;
+			}
+		}
+		r_chord = -1;
+		return false;
+	}
+
+	// For scripts (PlanetCharacter, PlanetNetClient, PlanetNetServer): the bend's settings, a shot's path, a
+	// line drawn straight from an eye whose flattening is at `p_amount` (a camera's: where the crosshair
+	// points), and the first surface along a path: {point, normal, chord} or {}.
+	void set_bend(double p_ground_radius, double p_radius, double p_sea_radius, double p_fade_start, double p_fade_end) {
+		bend_ground_radius = MAX(p_ground_radius, 0.0);
+		bend_radius = MAX(p_radius, 0.0);
+		bend_sea_radius = p_sea_radius;
+		bend_fade_start = p_fade_start;
+		bend_fade_end = p_fade_end;
+	}
+	PackedVector3Array shot_path_points(const Vector3 &p_from, const Vector3 &p_through, double p_range) const {
+		LocalVector<Vector3> points;
+		shot_path(p_from, p_through, p_range, points);
+		return _packed(points);
+	}
+	PackedVector3Array drawn_path_points(const Vector3 &p_eye, const Vector3 &p_dir, double p_range, double p_amount) const {
+		Bend b;
+		b.centre = gravity_centre;
+		b.radius = bend_radius;
+		b.drawn = bend_ground_radius > 0.0 && uniform_down.length_squared() == 0.0
+				? Bend::drawn_for(bend_radius, bend_ground_radius, p_amount)
+				: bend_radius;
+		LocalVector<Vector3> points;
+		b.path_along(p_eye, p_dir, p_range, SHOT_STEP, points);
+		return _packed(points);
+	}
+	Dictionary trace_points(const PackedVector3Array &p_points) const {
+		LocalVector<Vector3> points;
+		for (const Vector3 &v : p_points) {
+			points.push_back(v);
+		}
+		Vector3 on;
+		Vector3 normal;
+		int chord = -1;
+		Dictionary d;
+		if (trace(points, on, &normal, chord)) {
+			d["point"] = on;
+			d["normal"] = normal;
+			d["chord"] = chord;
+		}
+		return d;
+	}
+	static PackedVector3Array _packed(const LocalVector<Vector3> &p_points) {
+		PackedVector3Array out;
+		out.resize(int(p_points.size()));
+		for (uint32_t k = 0; k < p_points.size(); ++k) {
+			out.set(int(k), p_points[k]);
+		}
+		return out;
+	}
+
+	// Whether a body is drawn low for a shot: crouched, or rolling.
+	static bool low_body(const WalkerState &p_state) {
+		return (p_state.flags & FLAG_CROUCH) || move_of(p_state).kind == KIND_DODGE;
+	}
+
+	// Where the chord `p_a`-`p_b` first meets the hit zones of a body standing at `p_feet` (up `p_up`): the
+	// fraction along it, -1 for not at all, and `r_head` whether the head was met first. The zones are fixed
+	// shapes in the body's frame, not its animated skeleton's, so server and clients agree without animating.
+	static double shot_body(const Vector3 &p_a, const Vector3 &p_b, const Vector3 &p_feet, const Vector3 &p_up, bool p_low, bool &r_head) {
+		const double k = p_low ? LOW_ZONES : 1.0;
+		const double head = _ball_hit(p_a, p_b, p_feet + p_up * (HEAD_HEIGHT * k), HEAD_RADIUS);
+		const double trunk = _capsule_hit(p_a, p_b, p_feet + p_up * (TRUNK_FROM * k), p_feet + p_up * (TRUNK_TO * k), TRUNK_RADIUS);
+		if (head < 0.0 && trunk < 0.0) {
+			r_head = false;
+			return -1.0;
+		}
+		r_head = head >= 0.0 && (trunk < 0.0 || head <= trunk);
+		return r_head ? head : trunk;
+	}
+
+	// A shot by the move in `p_attacker` striking `r_target`, in the head or not: the one rule for it. No
+	// guard stops it and no back doubles it; a roll's untouchable ticks do not let it through (a roll lowers
+	// the head instead: low_body), a body down or dead does. Its damage (the head's in the head), and its poise
+	// damage through take_hit. `r_reaction` the reaction move it caused, `r_damage` the health it takes.
+	uint8_t shot_strike(const WalkerState &p_attacker, WalkerState &r_target, bool p_head, uint8_t &r_reaction, int &r_damage) const {
+		const Move &m = move_of(p_attacker);
+		r_reaction = ACTION_NONE;
+		r_damage = 0;
+		if (invulnerable(r_target) && move_of(r_target).kind != KIND_DODGE) {
+			return HIT_DODGED;
+		}
+		const Vector3 up = up_at(r_target.position);
+		Vector3 away = r_target.position - p_attacker.position;
+		away -= up * away.dot(up);
+		away = away.length_squared() > 1e-12 ? away.normalized() : Vector3();
+		r_damage = p_head ? m.head_damage : m.damage;
+		r_target = take_hit(r_target, m, away, r_reaction);
+		return p_head ? HIT_HEAD : HIT_STRUCK;
+	}
+
+	static double _ball_hit(const Vector3 &p_a, const Vector3 &p_b, const Vector3 &p_centre, double p_radius) {
+		const Vector3 d = p_b - p_a;
+		const double dd = d.length_squared();
+		if (dd < 1e-18) {
+			return -1.0;
+		}
+		const Vector3 m = p_a - p_centre;
+		const double b = m.dot(d);
+		const double c = m.length_squared() - p_radius * p_radius;
+		if (c <= 0.0) {
+			return 0.0;
+		}
+		const double disc = b * b - dd * c;
+		if (b > 0.0 || disc < 0.0) {
+			return -1.0;
+		}
+		const double t = (-b - Math::sqrt(disc)) / dd;
+		return t <= 1.0 ? t : -1.0;
+	}
+
+	static double _capsule_hit(const Vector3 &p_a, const Vector3 &p_b, const Vector3 &p_lo, const Vector3 &p_hi, double p_radius) {
+		// The nearest of the cylinder between the ends and the balls at them.
+		double best = -1.0;
+		auto take = [&best](double t) {
+			if (t >= 0.0 && (best < 0.0 || t < best)) {
+				best = t;
+			}
+		};
+		take(_ball_hit(p_a, p_b, p_lo, p_radius));
+		take(_ball_hit(p_a, p_b, p_hi, p_radius));
+		const Vector3 axis = p_hi - p_lo;
+		const double len = axis.length();
+		if (len < 1e-9) {
+			return best;
+		}
+		const Vector3 n = axis / len;
+		const Vector3 d = p_b - p_a;
+		const Vector3 m = p_a - p_lo;
+		const Vector3 dp = d - n * d.dot(n);
+		const Vector3 mp = m - n * m.dot(n);
+		const double qa = dp.length_squared();
+		const double qb = mp.dot(dp);
+		const double qc = mp.length_squared() - p_radius * p_radius;
+		double t = -1.0;
+		if (qc <= 0.0) {
+			t = 0.0;
+		} else if (qa > 1e-18) {
+			const double disc = qb * qb - qa * qc;
+			if (disc >= 0.0 && qb < 0.0) {
+				t = (-qb - Math::sqrt(disc)) / qa;
+			}
+		}
+		if (t >= 0.0 && t <= 1.0) {
+			const double along = (m + d * t).dot(n);
+			if (along >= 0.0 && along <= len) {
+				take(t);
+			}
+		}
+		return best;
+	}
+
 	WalkerState step(const WalkerState &p_state, const WalkerInput &p_input, double p_dt) const {
 		const Vector3 up = up_at(p_state.position);
 		const Vector3 north = transport(p_state.reference, up);
@@ -1128,7 +1372,7 @@ struct Walker {
 				const Vector3 vh = p_state.velocity - up * p_state.velocity.dot(up);
 				const bool locked = (p_input.buttons & BUTTON_LOCK) && !sprinting;
 				const Move &now = move_of(p_state);
-				const Ground g{ up, forward, wish, vh, locked, moving, p_input.aim };
+				const Ground g{ up, forward, wish, vh, locked, moving, p_input.aim, (p_input.buttons & BUTTON_AIM) != 0 };
 				const bool can_start = !now.committed() && intent != INTENT_NONE && _affords(out, intent, _intent_move(p_state, intent), 0)
 						&& _castable(p_state, _intent_move(p_state, intent), g);
 				if (!now.committed() && intent != INTENT_NONE && !can_start) {
@@ -1160,6 +1404,15 @@ struct Walker {
 					WalkerState launched = out;
 					launched.position += up * 0.05;
 					_air(out, launched, up, wish * run_speed, p_dt);
+				} else if ((p_input.buttons & BUTTON_AIM) && moves().gun(p_state.weapon).is_gun()) {
+					// Aiming, for as long as it is held: slow, facing the way of yaw (the camera's), crouched or not.
+					const Move &aim = moves().get(ACTION_AIM);
+					out.action = ACTION_AIM;
+					out.action_ticks = p_state.action == ACTION_AIM ? uint8_t(MIN(255, p_state.action_ticks + 1)) : 1;
+					_ground(out, p_state, up, _ease(vh, wish * (crouched ? crouch_speed : speed) * aim.steer, p_dt), p_dt);
+					if (out.mode == MODE_GROUND) {
+						out.rotation = facing_rotation(forward, up);
+					}
 				} else if (p_input.buttons & BUTTON_BLOCK) {
 					// Guarding, for as long as it is held: slow, facing the way of yaw.
 					const Move &guard = moves().get(ACTION_BLOCK);
@@ -1196,7 +1449,10 @@ struct Walker {
 			out.action_ticks = 0;
 		}
 		_rest(out, spent);
-		if (crouched && out.mode == MODE_GROUND && out.action == ACTION_NONE) {
+		const Gun &held = moves().gun(out.weapon);
+		const bool keeps_crouch = out.action == ACTION_NONE || out.action == ACTION_AIM ||
+				(held.is_gun() && (out.action == held.fire || out.action == held.cycle || out.action == held.reload));
+		if (crouched && out.mode == MODE_GROUND && keeps_crouch) {
 			out.flags |= FLAG_CROUCH;
 		} else {
 			out.flags &= ~FLAG_CROUCH;
@@ -1215,13 +1471,17 @@ private:
 		Vector3 vh; // the ground velocity
 		bool locked;
 		bool moving;
-		Vector3 aim; // an aimed ability's: offset from the position (WalkerInput::aim)
+		Vector3 aim; // an aimed ability's or a shot's: offset from the position (WalkerInput::aim)
+		bool aiming; // a gun held to the shoulder (BUTTON_AIM)
 	};
 
 	// Whether an aimed move (SHAPE_AREA) starting now could be cast: where it would land in sight of the
 	// caster's eye. Any other move, always.
 	bool _castable(const WalkerState &p_in, uint8_t p_id, const Ground &p_g) const {
 		const Move &m = moves().get(p_id);
+		if (m.shape == SHAPE_SHOT) {
+			return p_g.aiming; // a shot only from the shoulder, for now: no hip fire (SHOOTER.md)
+		}
 		if (m.shape != SHAPE_AREA) {
 			return true;
 		}
@@ -1255,11 +1515,25 @@ private:
 		if (p_pressed & BUTTON_HEAVY) {
 			return INTENT_HEAVY;
 		}
+		if (p_pressed & BUTTON_RELOAD) {
+			return INTENT_RELOAD;
+		}
 		return INTENT_NONE;
 	}
 
 	// The move an intent starts from where the walker is.
 	static uint8_t _intent_move(const WalkerState &p_state, uint8_t p_intent) {
+		const Gun &gun = moves().gun(p_state.weapon);
+		if (gun.is_gun()) {
+			// A gun's light press fires a chambered round, or works the action to chamber one; its reload
+			// reloads. It has no heavy.
+			if (p_intent == INTENT_LIGHT) {
+				return (p_state.flags & FLAG_CHAMBERED) ? gun.fire : gun.cycle;
+			}
+			if (p_intent == INTENT_HEAVY) {
+				return ACTION_NONE;
+			}
+		}
 		switch (p_intent) {
 			case INTENT_DODGE:
 				return ACTION_DODGE;
@@ -1267,6 +1541,8 @@ private:
 				return move_of(p_state).kind == KIND_ATTACK ? move_of(p_state).next_light : ACTION_LIGHT;
 			case INTENT_HEAVY:
 				return ACTION_HEAVY;
+			case INTENT_RELOAD:
+				return gun.reload;
 			default:
 				if (p_intent >= INTENT_ABILITY && p_intent < INTENT_ABILITY + ABILITY_SLOTS) {
 					const uint8_t id = p_state.loadout[p_intent - INTENT_ABILITY];
@@ -1284,6 +1560,8 @@ private:
 				return INTO_LIGHT;
 			case INTENT_HEAVY:
 				return INTO_HEAVY;
+			case INTENT_RELOAD:
+				return INTO_RELOAD;
 			default:
 				return p_intent >= INTENT_ABILITY ? INTO_ABILITY : 0;
 		}
@@ -1327,6 +1605,20 @@ private:
 		if (p_intent >= INTENT_ABILITY && p_intent < INTENT_ABILITY + ABILITY_SLOTS && p_state.cooldown[p_intent - INTENT_ABILITY] > 0) {
 			return false;
 		}
+		// A gun's: a round to fire, one to chamber, room for more and more to put in.
+		const Gun &gun = moves().gun(p_state.weapon);
+		if (gun.is_gun()) {
+			const bool chambered = (p_state.flags & FLAG_CHAMBERED) != 0;
+			if (p_id == gun.fire) {
+				return chambered && p_state.rounds > 0;
+			}
+			if (p_id == gun.cycle) {
+				return !chambered && p_state.rounds > 0;
+			}
+			if (p_id == gun.reload) {
+				return p_state.rounds < gun.capacity && p_state.carried > 0;
+			}
+		}
 		return true;
 	}
 
@@ -1346,6 +1638,23 @@ private:
 			r_out.cooldown[p_intent - INTENT_ABILITY] = m.cooldown;
 		}
 		Vector3 face = _start_face(p_in, m, p_g);
+		if (m.shape == SHAPE_SHOT) {
+			// The point it is aimed through, kept within its range; with none, straight ahead at the muzzle's
+			// height. The round leaves the gun.
+			Vector3 off = p_g.aim;
+			if (off.length_squared() < 1e-6) {
+				off = face * m.range + p_g.up * muzzle_height;
+			} else if (off.length() > m.range) {
+				off *= m.range / off.length();
+			}
+			r_out.aim = p_in.position + off;
+			const Vector3 flat = off - p_g.up * off.dot(p_g.up);
+			if (flat.length_squared() > 1e-6) {
+				face = flat.normalized();
+			}
+			r_out.rounds = r_out.rounds > 0 ? uint8_t(r_out.rounds - 1) : uint8_t(0);
+			r_out.flags &= ~FLAG_CHAMBERED;
+		}
 		if (m.shape == SHAPE_AREA) {
 			// Where it lands: the aim, flattened and kept within range; with none, straight ahead.
 			Vector3 flat;
@@ -1403,6 +1712,17 @@ private:
 				break;
 		}
 		_ground(r_out, p_in, p_g.up, velocity, p_dt);
+		// A gun's: its rounds in at load_at, one chambered at chamber_at.
+		if (p_move.load_at != 0 && r_out.action_ticks == p_move.load_at) {
+			const Gun &gun = moves().gun(r_out.weapon);
+			const uint32_t room = gun.capacity > r_out.rounds ? uint32_t(gun.capacity - r_out.rounds) : 0u;
+			const uint32_t n = MIN(MIN(room, uint32_t(gun.load)), uint32_t(r_out.carried));
+			r_out.rounds = uint8_t(r_out.rounds + n);
+			r_out.carried = uint16_t(r_out.carried - n);
+		}
+		if (p_move.chamber_at != 0 && r_out.action_ticks == p_move.chamber_at && r_out.rounds > 0) {
+			r_out.flags |= FLAG_CHAMBERED;
+		}
 		if (r_out.mode == MODE_GROUND) {
 			if (p_move.kind == KIND_REACTION) {
 				r_out.rotation = p_in.rotation; // knocked back facing as it was

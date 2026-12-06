@@ -67,7 +67,20 @@ enum WalkerAction : uint8_t {
 	ACTION_GUST = 17, // a cone that blows back what is in front: mobile, fragile
 	ACTION_SLAM = 18, // the blade driven into the ground, crushing what is round: committed, armoured
 	ACTION_THROW_ROCK = 19, // a rock thrown at where a target is: what an NPC has for one it cannot reach
-	ACTION_COUNT = 20,
+	// Guns (planet-demo docs/SHOOTER.md): the weapon's, as the sword's swings were. A gun's fire, cycle and
+	// reload are its row's (Gun); aiming is every gun's.
+	ACTION_AIM = 20, // held: over the shoulder, slow, facing the way of yaw
+	ACTION_FIRE_BOLT = 21, // a bolt-action shot, and the bolt worked after it
+	ACTION_CYCLE_BOLT = 22, // the bolt worked alone: a round chambered after a cycle was cut short
+	ACTION_RELOAD_BOLT = 23, // five rounds by a stripper clip
+	ACTION_COUNT = 24,
+};
+
+// What the walker carries (WalkerState::weapon): what its light press and its aim do.
+enum WeaponKind : uint8_t {
+	WEAPON_SWORD = 0, // the light and heavy swings, the guard
+	WEAPON_BOLT = 1, // the bolt-action rifle
+	WEAPON_COUNT = 2,
 };
 
 // What a blow did to what it reached (Walker::strike; MSG_HIT).
@@ -77,6 +90,7 @@ enum HitResult : uint8_t {
 	HIT_GUARD_BROKEN = 3, // on a guard without the stamina to hold it: staggered, no damage
 	HIT_DODGED = 4, // through a dodge's untouchable ticks (or a body down)
 	HIT_BACK = 5, // a weapon's blow in the back (Walker::from_behind): back_multiplier times its damage
+	HIT_HEAD = 6, // a shot in the head zone (Walker::shot_body): the move's head_damage
 };
 
 enum MoveKind : uint8_t {
@@ -87,6 +101,8 @@ enum MoveKind : uint8_t {
 	KIND_REACTION, // done to the walker by a hit (Walker::recoil): no control
 	KIND_ABILITY,
 	KIND_WALL, // climbing's own (the climb jump); the ground's runner leaves it alone
+	KIND_AIM, // held, not timed, like the guard: a gun's fire may start from it
+	KIND_RELOAD, // a gun's: committed, but a dodge cuts it short, the rounds not yet in left out
 };
 
 // How a move moves the body on its own, on top of what the stick still may (Move::steer).
@@ -103,6 +119,8 @@ enum HitShape : uint8_t {
 	SHAPE_ARC, // within reach of the body, within `arc` either side of its facing
 	SHAPE_AROUND, // within `radius` of the body, all round
 	SHAPE_AREA, // within `radius` of the aim point (WalkerState::aim), which is within `range` of the body
+	SHAPE_SHOT, // the first body or surface on the shot's path from the muzzle through the aim point, out to
+	//             `range` (Walker::shot_path: bent as the planet is drawn flattened)
 };
 
 // What a hit does to a body whose poise it breaks.
@@ -120,6 +138,7 @@ enum Intent : uint8_t {
 	INTENT_HEAVY = 2,
 	INTENT_DODGE = 3,
 	INTENT_ABILITY = 4, // + the slot, 0..5: 4..9
+	INTENT_RELOAD = 10,
 };
 constexpr int ABILITY_SLOTS = 6;
 
@@ -128,6 +147,7 @@ enum CancelInto : uint8_t {
 	INTO_HEAVY = 2,
 	INTO_DODGE = 4,
 	INTO_ABILITY = 8,
+	INTO_RELOAD = 16,
 };
 
 struct MoveCancel {
@@ -181,6 +201,7 @@ struct Move {
 	double range = 0.0; // SHAPE_AREA: how far from the body the aim point may be
 	double height = 1.6; // a target's feet this far above or below still in it
 	uint16_t damage = 0;
+	uint16_t head_damage = 0; // SHAPE_SHOT: in the head zone instead of `damage`
 	uint16_t poise_damage = 0;
 	uint8_t reaction = REACT_NONE; // when poise breaks
 	double push = 0.0; // m/s the struck body is knocked back with
@@ -192,8 +213,14 @@ struct Move {
 	uint8_t cancel_count = 0;
 	uint8_t next_light = ACTION_LIGHT; // the light a light press continues the combo with
 
+	// A gun's own: the tick a round is chambered by it (a fire's cycle, a cycle alone, a reload: 0 none),
+	// and the tick a reload's rounds go in (0 none). Cut short before either, it did not happen.
+	uint8_t chamber_at = 0;
+	uint8_t load_at = 0;
+
 	bool hits() const { return shape != SHAPE_NONE; }
-	bool committed() const { return kind == KIND_ATTACK || kind == KIND_DODGE || kind == KIND_REACTION || kind == KIND_ABILITY; }
+	bool committed() const { return kind == KIND_ATTACK || kind == KIND_DODGE || kind == KIND_REACTION || kind == KIND_ABILITY || kind == KIND_RELOAD; }
+	bool held() const { return kind == KIND_GUARD || kind == KIND_AIM; }
 	void cancel(uint8_t p_into, uint8_t p_from, uint8_t p_to = 255, uint16_t p_extra = 0) {
 		if (cancel_count < 4) {
 			cancels[cancel_count++] = MoveCancel{ p_into, p_from, p_to, p_extra };
@@ -201,11 +228,25 @@ struct Move {
 	}
 };
 
+// A gun: the moves its presses start and what it holds. One row per WeaponKind; the sword's is empty.
+struct Gun {
+	const char *name = "";
+	uint8_t fire = ACTION_NONE;
+	uint8_t cycle = ACTION_NONE;
+	uint8_t reload = ACTION_NONE;
+	uint8_t capacity = 0; // rounds in the gun
+	uint8_t load = 0; // rounds a reload puts in at most
+
+	bool is_gun() const { return fire != ACTION_NONE; }
+};
+
 struct MoveTable {
 	Move moves[ACTION_COUNT];
+	Gun guns[WEAPON_COUNT];
 	uint64_t hash = 0;
 
 	const Move &get(uint8_t p_id) const { return moves[p_id < ACTION_COUNT ? p_id : 0]; }
+	const Gun &gun(uint8_t p_weapon) const { return guns[p_weapon < WEAPON_COUNT ? p_weapon : 0]; }
 
 	// The table. Timings were measured from the clips that draw the weapon's moves (docs/COMBAT.md);
 	// abilities' are chosen, and the clips stretched to them (COMBAT_DESIGN.md section 4).
@@ -452,6 +493,68 @@ struct MoveTable {
 		rock.guard_push = 1.5;
 		rock.cancel(INTO_DODGE, 18);
 
+		// Guns (planet-demo docs/SHOOTER.md). Aiming: held, over the shoulder, at 0.45 of the walk speed,
+		// facing the way of yaw (the camera's) as the guard does. A shot starts from it.
+		Move &aim = t.moves[ACTION_AIM];
+		aim.name = "aim";
+		aim.kind = KIND_AIM;
+		aim.steer = 0.45;
+		aim.upper_body = true;
+
+		// The bolt-action shot: the round leaves on the tick it starts, judged along the shot's path to the
+		// first body or surface (Walker::shot_path). Then the bolt is worked: a second, the round in the
+		// chamber at tick 24, walking at the aim's pace. A dodge from tick 6 cuts the cycle short, and the
+		// next press works the bolt alone (ACTION_CYCLE_BOLT) before it can fire. A head shot kills a bandit
+		// (120); two body shots do. Its poise damage, 70, breaks a fresh poise (60): staggered.
+		Move &fire = t.moves[ACTION_FIRE_BOLT];
+		fire.name = "fire_bolt";
+		fire.kind = KIND_ATTACK;
+		fire.ticks = 30;
+		fire.steer = 0.45;
+		fire.upper_body = true;
+		fire.shape = SHAPE_SHOT;
+		fire.hit_from = 1; // the tick it started: the runner has counted it by the time the server judges
+		fire.hit_to = 2;
+		fire.range = 400.0;
+		fire.damage = 70;
+		fire.head_damage = 200;
+		fire.poise_damage = 70;
+		fire.reaction = REACT_STAGGER;
+		fire.push = 1.5;
+		fire.chamber_at = 24;
+		fire.cancel(INTO_DODGE, 6);
+		fire.cancel(INTO_RELOAD, 24);
+
+		Move &cycle = t.moves[ACTION_CYCLE_BOLT];
+		cycle.name = "cycle_bolt";
+		cycle.kind = KIND_ATTACK;
+		cycle.ticks = 18;
+		cycle.steer = 0.45;
+		cycle.upper_body = true;
+		cycle.chamber_at = 14;
+		cycle.cancel(INTO_DODGE, 0);
+
+		// The reload: five rounds by a clip, in at tick 40 of 54, and the bolt closed on the top one. A
+		// dodge cuts it short; before tick 40, nothing went in.
+		Move &reload = t.moves[ACTION_RELOAD_BOLT];
+		reload.name = "reload_bolt";
+		reload.kind = KIND_RELOAD;
+		reload.ticks = 54;
+		reload.steer = 0.5;
+		reload.upper_body = true;
+		reload.load_at = 40;
+		reload.chamber_at = 40;
+		reload.cancel(INTO_DODGE, 0);
+
+		Gun &bolt = t.guns[WEAPON_BOLT];
+		bolt.name = "bolt_rifle";
+		bolt.fire = ACTION_FIRE_BOLT;
+		bolt.cycle = ACTION_CYCLE_BOLT;
+		bolt.reload = ACTION_RELOAD_BOLT;
+		bolt.capacity = 5;
+		bolt.load = 5;
+		t.guns[WEAPON_SWORD].name = "sword";
+
 		t.hash = t.compute_hash();
 		return t;
 	}
@@ -512,6 +615,17 @@ struct MoveTable {
 				u(m.cancels[i].extra_stamina);
 			}
 			u(m.next_light);
+			u(m.head_damage);
+			u(m.chamber_at);
+			u(m.load_at);
+		}
+		for (const Gun &g : guns) {
+			bytes(g.name, std::strlen(g.name));
+			u(g.fire);
+			u(g.cycle);
+			u(g.reload);
+			u(g.capacity);
+			u(g.load);
 		}
 		return h;
 	}

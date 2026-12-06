@@ -1133,6 +1133,11 @@ void PlanetNetClient::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("cast_ray", "from", "to"), &PlanetNetClient::cast_ray);
 	ClassDB::bind_method(D_METHOD("in_sight", "from", "to", "slack"), &PlanetNetClient::in_sight);
 	ClassDB::bind_method(D_METHOD("can_cast_at", "point"), &PlanetNetClient::can_cast_at);
+	ClassDB::bind_method(D_METHOD("set_bend", "ground_radius", "radius", "sea_radius", "fade_start", "fade_end"), &PlanetNetClient::set_bend);
+	ClassDB::bind_method(D_METHOD("shot_path", "from", "through", "range"), &PlanetNetClient::shot_path);
+	ClassDB::bind_method(D_METHOD("drawn_path", "eye", "dir", "range", "amount"), &PlanetNetClient::drawn_path);
+	ClassDB::bind_method(D_METHOD("trace_path", "points"), &PlanetNetClient::trace_path);
+	ClassDB::bind_method(D_METHOD("get_predicted_muzzle"), &PlanetNetClient::get_predicted_muzzle);
 	ClassDB::bind_method(D_METHOD("is_inside", "point"), &PlanetNetClient::is_inside);
 	ClassDB::bind_method(D_METHOD("get_predicted_rotation"), &PlanetNetClient::get_predicted_rotation);
 	ClassDB::bind_method(D_METHOD("get_predicted_display_position"), &PlanetNetClient::get_predicted_display_position);
