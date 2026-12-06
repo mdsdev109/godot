@@ -515,7 +515,7 @@ struct MoveTable {
 		fire.shape = SHAPE_SHOT;
 		fire.hit_from = 1; // the tick it started: the runner has counted it by the time the server judges
 		fire.hit_to = 2;
-		fire.range = 400.0;
+		fire.range = 1500.0; // the user, 2026-12-05: 1.5 km
 		fire.damage = 70;
 		fire.head_damage = 200;
 		fire.poise_damage = 70;
