@@ -590,7 +590,7 @@ public:
 	// snapshot on.
 	// What an entity carries (PlanetNet::WeaponKind: 0 the sword, 1 the bolt-action rifle) and the rounds in it (at
 	// most its capacity; one chambered if any). planet-demo docs/SHOOTER.md.
-	void set_entity_weapon(int64_t p_id, int p_weapon, int p_rounds) {
+	void set_entity_weapon(int64_t p_id, int p_weapon, int p_rounds, bool p_stowed = false) {
 		Entity *e = entities.getptr(uint64_t(p_id));
 		ERR_FAIL_NULL(e);
 		const PlanetNet::Gun &gun = PlanetNet::moves().gun(uint8_t(CLAMP(p_weapon, 0, PlanetNet::WEAPON_COUNT - 1)));
@@ -600,6 +600,11 @@ public:
 			e->walk.flags |= PlanetNet::FLAG_CHAMBERED;
 		} else {
 			e->walk.flags &= ~PlanetNet::FLAG_CHAMBERED;
+		}
+		if (p_stowed) {
+			e->walk.flags |= PlanetNet::FLAG_STOWED;
+		} else {
+			e->walk.flags &= ~PlanetNet::FLAG_STOWED;
 		}
 	}
 	// The bend shots take on a planet drawn flattened (PlanetNet::Walker::bend_at; planet-demo docs/SHOOTER.md):

@@ -79,6 +79,8 @@ enum WalkerFlag : uint8_t {
 	FLAG_NOCLIP = 16,
 	// A gun's round in the chamber: a press fires it. Set by a move's chamber_at (planet_net_moves.h).
 	FLAG_CHAMBERED = 32,
+	// The gun slung on the back, the hands free: drawn (ACTION_DRAW_GUN) before it aims or fires.
+	FLAG_STOWED = 64,
 };
 
 enum WalkerButton : uint16_t {
@@ -93,6 +95,7 @@ enum WalkerButton : uint16_t {
 	BUTTON_CROUCH = 256, // pressed: crouch, or stand up (FLAG_CROUCH)
 	BUTTON_AIM = 512, // held, with a gun: aim (ACTION_AIM); a light press then fires
 	BUTTON_RELOAD = 1024, // pressed, with a gun: reload it
+	BUTTON_STOW = 2048, // pressed, with a gun: stow it on the back, or draw it
 };
 
 // What the walker is doing on top of its mode is a move: WalkerAction, in planet_net_moves.h.
@@ -257,6 +260,7 @@ inline Dictionary combat_of(const WalkerState &p_state) {
 	d["rounds"] = int(p_state.rounds);
 	d["chambered"] = (p_state.flags & FLAG_CHAMBERED) != 0;
 	d["settle"] = int(p_state.settle);
+	d["stowed"] = (p_state.flags & FLAG_STOWED) != 0;
 	return d;
 }
 
@@ -1196,8 +1200,11 @@ struct Walker {
 	// 0 for a gun that does not glint (Gun::glint). Presentation: the glint (planet-demo docs/SHOOTER.md).
 	uint16_t aim_word(const WalkerState &p_state) const {
 		const Gun &gun = moves().gun(p_state.weapon);
-		if (!gun.is_gun() || p_state.action != ACTION_AIM) {
+		if (!gun.is_gun()) {
 			return 0;
+		}
+		if (p_state.action != ACTION_AIM) {
+			return (p_state.flags & FLAG_STOWED) ? 1 : 0; // not aiming: 1 its gun stowed, 0 in its hands
 		}
 		const Vector3 from = muzzle(p_state);
 		const Vector3 way = bend_at(from).drawn_way(from, p_state.aim);
@@ -1462,6 +1469,9 @@ struct Walker {
 					WalkerState launched = out;
 					launched.position += up * 0.05;
 					_air(out, launched, up, wish * run_speed, p_dt);
+				} else if ((p_input.buttons & BUTTON_AIM) && moves().gun(p_state.weapon).is_gun() && (p_state.flags & FLAG_STOWED)) {
+					// Aiming with the gun on the back: drawn first.
+					spent = _start_move(out, p_state, moves().gun(p_state.weapon).draw, INTENT_STOW, 0, g, p_dt);
 				} else if ((p_input.buttons & BUTTON_AIM) && moves().gun(p_state.weapon).is_gun()) {
 					// Aiming, for as long as it is held: slow, facing the way of yaw (the camera's), crouched or not.
 					const Move &aim = moves().get(ACTION_AIM);
@@ -1521,7 +1531,8 @@ struct Walker {
 		}
 		const Gun &held = moves().gun(out.weapon);
 		const bool keeps_crouch = out.action == ACTION_NONE || out.action == ACTION_AIM ||
-				(held.is_gun() && (out.action == held.fire || out.action == held.cycle || out.action == held.reload));
+				(held.is_gun() && (out.action == held.fire || out.action == held.cycle || out.action == held.reload ||
+						out.action == held.draw || out.action == held.stow));
 		if (crouched && out.mode == MODE_GROUND && keeps_crouch) {
 			out.flags |= FLAG_CROUCH;
 		} else {
@@ -1588,6 +1599,9 @@ private:
 		if (p_pressed & BUTTON_RELOAD) {
 			return INTENT_RELOAD;
 		}
+		if (p_pressed & BUTTON_STOW) {
+			return INTENT_STOW;
+		}
 		return INTENT_NONE;
 	}
 
@@ -1613,6 +1627,8 @@ private:
 				return ACTION_HEAVY;
 			case INTENT_RELOAD:
 				return gun.reload;
+			case INTENT_STOW:
+				return (p_state.flags & FLAG_STOWED) ? gun.draw : gun.stow;
 			default:
 				if (p_intent >= INTENT_ABILITY && p_intent < INTENT_ABILITY + ABILITY_SLOTS) {
 					const uint8_t id = p_state.loadout[p_intent - INTENT_ABILITY];
@@ -1632,6 +1648,8 @@ private:
 				return INTO_HEAVY;
 			case INTENT_RELOAD:
 				return INTO_RELOAD;
+			case INTENT_STOW:
+				return INTO_STOW;
 			default:
 				return p_intent >= INTENT_ABILITY ? INTO_ABILITY : 0;
 		}
@@ -1679,6 +1697,16 @@ private:
 		const Gun &gun = moves().gun(p_state.weapon);
 		if (gun.is_gun()) {
 			const bool chambered = (p_state.flags & FLAG_CHAMBERED) != 0;
+			const bool stowed = (p_state.flags & FLAG_STOWED) != 0;
+			if (p_id == gun.draw) {
+				return stowed;
+			}
+			if (p_id == gun.stow) {
+				return !stowed;
+			}
+			if (stowed && (p_id == gun.fire || p_id == gun.cycle || p_id == gun.reload)) {
+				return false; // on the back: drawn first
+			}
 			if (p_id == gun.fire) {
 				return chambered && p_state.rounds > 0;
 			}
@@ -1792,6 +1820,14 @@ private:
 		}
 		if (p_move.chamber_at != 0 && r_out.action_ticks == p_move.chamber_at && r_out.rounds > 0) {
 			r_out.flags |= FLAG_CHAMBERED;
+		}
+		if (p_move.sling_at != 0 && r_out.action_ticks == p_move.sling_at) {
+			const Gun &gun = moves().gun(r_out.weapon);
+			if (r_out.action == gun.draw) {
+				r_out.flags &= ~FLAG_STOWED;
+			} else if (r_out.action == gun.stow) {
+				r_out.flags |= FLAG_STOWED;
+			}
 		}
 		if (r_out.mode == MODE_GROUND) {
 			if (p_move.kind == KIND_REACTION) {

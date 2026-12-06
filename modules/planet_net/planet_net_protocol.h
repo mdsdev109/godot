@@ -60,7 +60,7 @@ constexpr int CHANNEL_STATE = 1;
 constexpr int CHANNEL_WORLD = 2;
 constexpr int CHANNEL_COUNT = 3;
 
-constexpr uint16_t PROTOCOL_VERSION = 28; // 28: bullets in flight -- a shot's cast says its speed; MSG_SHOT_END
+constexpr uint16_t PROTOCOL_VERSION = 29; // 29: a gun stowed on the back (FLAG_STOWED; the aim word's 1)
 
 enum MessageType : uint8_t {
 	MSG_HELLO = 1, // client -> server: u16 version, u8 flags (HelloFlags), u16 n, n bytes of player key

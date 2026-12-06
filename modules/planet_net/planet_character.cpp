@@ -125,7 +125,7 @@ void PlanetCharacter::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("drawn_path", "eye", "dir", "range", "amount"), &PlanetCharacter::drawn_path);
 	ClassDB::bind_method(D_METHOD("trace_path", "points"), &PlanetCharacter::trace_path);
 	ClassDB::bind_method(D_METHOD("get_muzzle"), &PlanetCharacter::get_muzzle);
-	ClassDB::bind_method(D_METHOD("set_weapon", "weapon", "rounds"), &PlanetCharacter::set_weapon);
+	ClassDB::bind_method(D_METHOD("set_weapon", "weapon", "rounds", "stowed"), &PlanetCharacter::set_weapon, DEFVAL(false));
 	ClassDB::bind_method(D_METHOD("shot_body", "a", "b", "feet", "low"), &PlanetCharacter::shot_body);
 	ClassDB::bind_method(D_METHOD("receive_shot", "attacker", "head"), &PlanetCharacter::receive_shot);
 	ClassDB::bind_method(D_METHOD("is_low"), &PlanetCharacter::is_low);

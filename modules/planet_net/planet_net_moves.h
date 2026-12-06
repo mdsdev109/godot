@@ -73,7 +73,9 @@ enum WalkerAction : uint8_t {
 	ACTION_FIRE_BOLT = 21, // a bolt-action shot, and the bolt worked after it
 	ACTION_CYCLE_BOLT = 22, // the bolt worked alone: a round chambered after a cycle was cut short
 	ACTION_RELOAD_BOLT = 23, // five rounds by a stripper clip
-	ACTION_COUNT = 24,
+	ACTION_DRAW_GUN = 24, // the gun off the back into the hands (FLAG_STOWED cleared at its sling tick)
+	ACTION_STOW_GUN = 25, // the gun onto the back (FLAG_STOWED set at its sling tick)
+	ACTION_COUNT = 26,
 };
 
 // What the walker carries (WalkerState::weapon): what its light press and its aim do.
@@ -139,6 +141,7 @@ enum Intent : uint8_t {
 	INTENT_DODGE = 3,
 	INTENT_ABILITY = 4, // + the slot, 0..5: 4..9
 	INTENT_RELOAD = 10,
+	INTENT_STOW = 11, // the gun drawn if it is stowed, stowed if it is drawn
 };
 constexpr int ABILITY_SLOTS = 6;
 
@@ -148,6 +151,7 @@ enum CancelInto : uint8_t {
 	INTO_DODGE = 4,
 	INTO_ABILITY = 8,
 	INTO_RELOAD = 16,
+	INTO_STOW = 32,
 };
 
 struct MoveCancel {
@@ -217,6 +221,9 @@ struct Move {
 	// and the tick a reload's rounds go in (0 none). Cut short before either, it did not happen.
 	uint8_t chamber_at = 0;
 	uint8_t load_at = 0;
+	// Drawing and stowing: the tick the gun leaves the back for the hands (draw), or the hands for the back
+	// (stow). Cut short before it, it did not.
+	uint8_t sling_at = 0;
 
 	bool hits() const { return shape != SHAPE_NONE; }
 	bool committed() const { return kind == KIND_ATTACK || kind == KIND_DODGE || kind == KIND_REACTION || kind == KIND_ABILITY || kind == KIND_RELOAD; }
@@ -234,6 +241,8 @@ struct Gun {
 	uint8_t fire = ACTION_NONE;
 	uint8_t cycle = ACTION_NONE;
 	uint8_t reload = ACTION_NONE;
+	uint8_t draw = ACTION_NONE;
+	uint8_t stow = ACTION_NONE;
 	uint8_t capacity = 0; // rounds in the gun
 	uint8_t load = 0; // rounds a reload puts in at most (never short of them)
 	// Settling (planet-demo docs/SHOOTER.md, "Settling and the glint"): aiming, the walker's settle builds 2 a tick
@@ -559,11 +568,32 @@ struct MoveTable {
 		reload.chamber_at = 40;
 		reload.cancel(INTO_DODGE, 0);
 
+		// Drawing the gun off the back, and stowing it there: 0.4 s each (the user, 2026-12-05), upper body, walking at
+		// most of the pace; a dodge cuts either short. Every gun's.
+		Move &draw = t.moves[ACTION_DRAW_GUN];
+		draw.name = "draw_gun";
+		draw.kind = KIND_RELOAD;
+		draw.ticks = 12;
+		draw.steer = 0.8;
+		draw.upper_body = true;
+		draw.sling_at = 7;
+		draw.cancel(INTO_DODGE, 0);
+		Move &stow = t.moves[ACTION_STOW_GUN];
+		stow.name = "stow_gun";
+		stow.kind = KIND_RELOAD;
+		stow.ticks = 12;
+		stow.steer = 0.8;
+		stow.upper_body = true;
+		stow.sling_at = 9;
+		stow.cancel(INTO_DODGE, 0);
+
 		Gun &bolt = t.guns[WEAPON_BOLT];
 		bolt.name = "bolt_rifle";
 		bolt.fire = ACTION_FIRE_BOLT;
 		bolt.cycle = ACTION_CYCLE_BOLT;
 		bolt.reload = ACTION_RELOAD_BOLT;
+		bolt.draw = ACTION_DRAW_GUN;
+		bolt.stow = ACTION_STOW_GUN;
 		bolt.capacity = 5;
 		bolt.load = 5;
 		bolt.settle_ticks = 15; // half a second standing
@@ -637,12 +667,15 @@ struct MoveTable {
 			u(m.head_damage);
 			u(m.chamber_at);
 			u(m.load_at);
+			u(m.sling_at);
 		}
 		for (const Gun &g : guns) {
 			bytes(g.name, std::strlen(g.name));
 			u(g.fire);
 			u(g.cycle);
 			u(g.reload);
+			u(g.draw);
+			u(g.stow);
 			u(g.capacity);
 			u(g.load);
 			u(g.settle_ticks);

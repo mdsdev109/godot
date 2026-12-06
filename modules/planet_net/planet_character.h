@@ -143,7 +143,7 @@ public:
 	PackedVector3Array drawn_path(const Vector3 &p_eye, const Vector3 &p_dir, double p_range, double p_amount) const { return walker.drawn_path_points(p_eye, p_dir, p_range, p_amount); }
 	Dictionary trace_path(const PackedVector3Array &p_points) const { return walker.trace_points(p_points); }
 	Vector3 get_muzzle() const { return walker.muzzle(state); }
-	void set_weapon(int p_weapon, int p_rounds) {
+	void set_weapon(int p_weapon, int p_rounds, bool p_stowed = false) {
 		const uint8_t w = uint8_t(CLAMP(p_weapon, 0, PlanetNet::WEAPON_COUNT - 1));
 		state.weapon = w;
 		state.rounds = uint8_t(CLAMP(p_rounds, 0, int(PlanetNet::moves().gun(w).capacity)));
@@ -151,6 +151,11 @@ public:
 			state.flags |= PlanetNet::FLAG_CHAMBERED;
 		} else {
 			state.flags &= ~PlanetNet::FLAG_CHAMBERED;
+		}
+		if (p_stowed) {
+			state.flags |= PlanetNet::FLAG_STOWED;
+		} else {
+			state.flags &= ~PlanetNet::FLAG_STOWED;
 		}
 	}
 	Dictionary shot_body(const Vector3 &p_a, const Vector3 &p_b, const Vector3 &p_feet, bool p_low) const {
