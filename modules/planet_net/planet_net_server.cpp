@@ -527,6 +527,10 @@ void PlanetNetServer::_resolve_shot(uint64_t p_attacker, Entity &r_attacker, dou
 	}
 	LocalVector<Vector3> path;
 	walker.shot_path_along(from, way, m.range, path);
+	// Cut where the game puts something in its way (a tree, a boulder): it goes no further.
+	int64_t obstacle = -1;
+	Vector3 obstacle_point;
+	_shot_obstacle(path, obstacle, obstacle_point);
 	// Split where its instant part ends.
 	const bool flies = gun.speed > 0.0 && gun.instant < m.range;
 	LocalVector<Vector3> near;
@@ -553,7 +557,7 @@ void PlanetNetServer::_resolve_shot(uint64_t p_attacker, Entity &r_attacker, dou
 	if (_shot_meets(near, p_attacker, r_attacker.state.type, r_attacker.team, m.range, p_at, meet) || rest.size() < 2) {
 		const Vector3 end = meet.met ? meet.point : near[near.size() - 1];
 		_send_cast(p_attacker, r_attacker, start, &end);
-		_shot_done(p_attacker, shooter, start, from, meet, end, false);
+		_shot_done(p_attacker, shooter, start, from, meet, end, false, obstacle, obstacle_point);
 		return;
 	}
 	// In flight from where its instant part ended: everyone who sees the shooter is told, with its speed.
@@ -565,6 +569,8 @@ void PlanetNetServer::_resolve_shot(uint64_t p_attacker, Entity &r_attacker, dou
 	b.start = start;
 	b.from = from;
 	b.speed = gun.speed;
+	b.obstacle = obstacle;
+	b.obstacle_point = obstacle_point;
 	double along = 0.0;
 	for (uint32_t k = 0; k < rest.size(); ++k) {
 		if (k > 0) {
@@ -575,6 +581,47 @@ void PlanetNetServer::_resolve_shot(uint64_t p_attacker, Entity &r_attacker, dou
 	}
 	_send_cast(p_attacker, r_attacker, start, &rest[0], float(gun.speed));
 	bullets.push_back(b);
+}
+
+// The game's obstacles along a shot's path (shot_obstacles): the path cut at the first, its id and point; false for
+// none (the path untouched).
+bool PlanetNetServer::_shot_obstacle(LocalVector<Vector3> &r_path, int64_t &r_id, Vector3 &r_point) {
+	r_id = -1;
+	if (!shot_obstacles.is_valid() || r_path.size() < 2) {
+		return false;
+	}
+	PackedVector3Array packed;
+	packed.resize(int(r_path.size()));
+	for (uint32_t k = 0; k < r_path.size(); ++k) {
+		packed.set(int(k), r_path[k]);
+	}
+	const Variant got = shot_obstacles.call(packed);
+	if (got.get_type() != Variant::DICTIONARY) {
+		return false;
+	}
+	const Dictionary d = got;
+	if (!d.has("point") || !d.has("id")) {
+		return false;
+	}
+	const Vector3 point = d["point"];
+	// The chord it is in: the one nearest the point.
+	uint32_t best = 0;
+	double best_d = 1e300;
+	for (uint32_t k = 0; k + 1 < r_path.size(); ++k) {
+		const Vector3 a = r_path[k];
+		const Vector3 ab = r_path[k + 1] - a;
+		const double t = CLAMP(ab.length_squared() > 1e-12 ? (point - a).dot(ab) / ab.length_squared() : 0.0, 0.0, 1.0);
+		const double dd = (a + ab * t).distance_squared_to(point);
+		if (dd < best_d) {
+			best_d = dd;
+			best = k;
+		}
+	}
+	r_path.resize(best + 1);
+	r_path.push_back(point);
+	r_id = int64_t(d["id"]);
+	r_point = point;
+	return true;
 }
 
 // A shot's path judged: the first of the ground or a collider (Walker::trace) and the bodies' hit zones along it --
@@ -638,8 +685,9 @@ bool PlanetNetServer::_shot_meets(const LocalVector<Vector3> &p_path, uint64_t p
 	return r_meet.met;
 }
 
-// A shot's end: what it met struck (a body), and the scripts told (`shot`).
-void PlanetNetServer::_shot_done(uint64_t p_shooter, const WalkerState &p_attack, uint32_t p_start, const Vector3 &p_from, const ShotMeet &p_meet, const Vector3 &p_end, bool p_flown) {
+// A shot's end: what it met struck (a body), and the scripts told (`shot`) -- with what the game put in its way
+// (`obstacle`, its id, -1 for none) where that is what it ended on.
+void PlanetNetServer::_shot_done(uint64_t p_shooter, const WalkerState &p_attack, uint32_t p_start, const Vector3 &p_from, const ShotMeet &p_meet, const Vector3 &p_end, bool p_flown, int64_t p_obstacle, const Vector3 &p_obstacle_point) {
 	if (p_meet.target != 0) {
 		Entity *t = entities.getptr(p_meet.target);
 		if (t != nullptr) {
@@ -662,6 +710,9 @@ void PlanetNetServer::_shot_done(uint64_t p_shooter, const WalkerState &p_attack
 	shot["tick"] = int(tick);
 	shot["fired"] = int(p_start);
 	shot["flown"] = p_flown;
+	// Ended on the obstacle: nothing met first, or only its own collider (a tree near a player is solid too).
+	const bool on_obstacle = p_obstacle >= 0 && p_meet.target == 0 && (!p_meet.met || p_meet.point.distance_to(p_obstacle_point) < 1.5);
+	shot["obstacle"] = on_obstacle ? p_obstacle : int64_t(-1);
 	emit_signal(SNAME("shot"), shot);
 }
 
@@ -704,7 +755,7 @@ void PlanetNetServer::_fly_bullets(double p_dt) {
 			}
 			const Bullet done = b;
 			bullets.remove_at_unordered(i);
-			_shot_done(done.shooter, done.attack, done.start, done.from, meet, end, true);
+			_shot_done(done.shooter, done.attack, done.start, done.from, meet, end, true, done.obstacle, done.obstacle_point);
 			continue;
 		}
 		b.flown = to;
@@ -2572,6 +2623,8 @@ void PlanetNetServer::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("set_bend", "ground_radius", "radius", "sea_radius", "fade_start", "fade_end"), &PlanetNetServer::set_bend);
 	ClassDB::bind_method(D_METHOD("shot_path", "from", "through", "range"), &PlanetNetServer::shot_path);
 	ClassDB::bind_method(D_METHOD("get_bend"), &PlanetNetServer::get_bend);
+	ClassDB::bind_method(D_METHOD("set_shot_obstacles", "obstacles"), &PlanetNetServer::set_shot_obstacles);
+	ClassDB::bind_method(D_METHOD("get_shot_obstacles"), &PlanetNetServer::get_shot_obstacles);
 	ClassDB::bind_method(D_METHOD("set_shot_spread", "scale"), &PlanetNetServer::set_shot_spread);
 	ClassDB::bind_method(D_METHOD("get_shot_spread"), &PlanetNetServer::get_shot_spread);
 	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "shot_spread"), "set_shot_spread", "get_shot_spread");

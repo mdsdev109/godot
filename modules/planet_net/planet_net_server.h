@@ -259,8 +259,13 @@ private:
 		Vector3 point;
 		Vector3 feet;
 	};
+	// What the game puts in a shot's way beside bodies and colliders (planet-demo docs/GATHERING.md): trees and
+	// boulders at any range, from its placement. Called once a shot with its whole path (PackedVector3Array);
+	// answers {point, id} for the first along it, or {}. The shot ends there, and its `shot` reports the id.
+	Callable shot_obstacles;
+	bool _shot_obstacle(LocalVector<Vector3> &r_path, int64_t &r_id, Vector3 &r_point);
 	bool _shot_meets(const LocalVector<Vector3> &p_path, uint64_t p_shooter, uint16_t p_type, uint8_t p_team, double p_range, double p_at, ShotMeet &r_meet);
-	void _shot_done(uint64_t p_shooter, const PlanetNet::WalkerState &p_attack, uint32_t p_start, const Vector3 &p_from, const ShotMeet &p_meet, const Vector3 &p_end, bool p_flown);
+	void _shot_done(uint64_t p_shooter, const PlanetNet::WalkerState &p_attack, uint32_t p_start, const Vector3 &p_from, const ShotMeet &p_meet, const Vector3 &p_end, bool p_flown, int64_t p_obstacle = -1, const Vector3 &p_obstacle_point = Vector3());
 	// Bullets in flight (Gun::speed, Gun::instant): the rest of a shot past its instant part, moved each tick.
 	struct Bullet {
 		uint64_t shooter = 0;
@@ -273,6 +278,8 @@ private:
 		LocalVector<double> along; // metres along it to each point
 		double flown = 0.0; // metres along it so far
 		double speed = 0.0;
+		int64_t obstacle = -1; // what the game put at its path's end (shot_obstacles), -1 none
+		Vector3 obstacle_point;
 	};
 	LocalVector<Bullet> bullets;
 	void _fly_bullets(double p_dt);
@@ -616,6 +623,8 @@ public:
 	Dictionary get_bend() const { return walker.bend_info(); }
 	// How much of a gun's spread a shot gets (1, as the game has it); 0 for a check that needs a shot exactly
 	// where it was aimed.
+	void set_shot_obstacles(const Callable &p_obstacles) { shot_obstacles = p_obstacles; }
+	Callable get_shot_obstacles() const { return shot_obstacles; }
 	void set_shot_spread(double p_scale) { shot_spread = MAX(p_scale, 0.0); }
 	double get_shot_spread() const { return shot_spread; }
 	// An entity's aim as its clients have it (EntityState::aim): {pitch (radians, NAN not aiming), glint 0..1}.
