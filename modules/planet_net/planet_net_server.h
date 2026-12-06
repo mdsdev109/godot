@@ -481,6 +481,17 @@ public:
 			e->state.pose = uint16_t((e->state.pose & ~(3u << PlanetNet::POSE_AWARE_SHIFT)) | (e->awareness << PlanetNet::POSE_AWARE_SHIFT));
 		}
 	}
+	// How an entity is drawn (EntityState::look, replicated): a player's chosen look (MSG_LOOK); for an NPC
+	// whatever its game says -- planet-demo's bandits, a bit for a rifle (Bandit.RIFLE_LOOK).
+	void set_entity_look(int64_t p_id, int64_t p_look) {
+		Entity *e = entities.getptr(uint64_t(p_id));
+		ERR_FAIL_NULL(e);
+		e->state.look = uint64_t(p_look);
+	}
+	int64_t get_entity_look(int64_t p_id) const {
+		const Entity *e = entities.getptr(uint64_t(p_id));
+		return e != nullptr ? int64_t(e->state.look) : 0;
+	}
 	int get_entity_awareness(int64_t p_id) const {
 		const Entity *e = entities.getptr(uint64_t(p_id));
 		return e != nullptr ? int(e->awareness) : 0;

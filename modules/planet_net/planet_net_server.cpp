@@ -2427,6 +2427,8 @@ void PlanetNetServer::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("set_bend", "ground_radius", "radius", "sea_radius", "fade_start", "fade_end"), &PlanetNetServer::set_bend);
 	ClassDB::bind_method(D_METHOD("shot_path", "from", "through", "range"), &PlanetNetServer::shot_path);
 	ClassDB::bind_method(D_METHOD("get_bend"), &PlanetNetServer::get_bend);
+	ClassDB::bind_method(D_METHOD("set_entity_look", "id", "look"), &PlanetNetServer::set_entity_look);
+	ClassDB::bind_method(D_METHOD("get_entity_look", "id"), &PlanetNetServer::get_entity_look);
 	ClassDB::bind_method(D_METHOD("get_entity_muzzle", "id"), &PlanetNetServer::get_entity_muzzle);
 	ADD_SIGNAL(MethodInfo("shot", PropertyInfo(Variant::DICTIONARY, "shot")));
 	ClassDB::bind_method(D_METHOD("set_player_hits", "on"), &PlanetNetServer::set_player_hits);
