@@ -133,8 +133,8 @@ public:
 	// Whether a point is inside the solid the walker moves on.
 	bool is_inside(const Vector3 &p_point) const { return walker.inside(p_point); }
 	// Guns (planet-demo docs/SHOOTER.md), as PlanetNetClient's and the server's: the bend, a shot's path, a line
-	// drawn straight from an eye flattened by `amount`, the first surface along a path, the muzzle; what is
-	// carried, and a shot judged against a body's hit zones (Walker::shot_body): the fraction along a-b, -1
+	// drawn straight from an eye flattened by `amount`, the first surface along a path, the muzzle; the gun and
+	// the rounds in it, and a shot judged against a body's hit zones (Walker::shot_body): the fraction along a-b, -1
 	// for none, with whether the head was met first.
 	void set_bend(double p_ground_radius, double p_radius, double p_sea_radius, double p_fade_start, double p_fade_end) {
 		walker.set_bend(p_ground_radius, p_radius, p_sea_radius, p_fade_start, p_fade_end);
@@ -143,11 +143,10 @@ public:
 	PackedVector3Array drawn_path(const Vector3 &p_eye, const Vector3 &p_dir, double p_range, double p_amount) const { return walker.drawn_path_points(p_eye, p_dir, p_range, p_amount); }
 	Dictionary trace_path(const PackedVector3Array &p_points) const { return walker.trace_points(p_points); }
 	Vector3 get_muzzle() const { return walker.muzzle(state); }
-	void set_weapon(int p_weapon, int p_rounds, int p_carried) {
+	void set_weapon(int p_weapon, int p_rounds) {
 		const uint8_t w = uint8_t(CLAMP(p_weapon, 0, PlanetNet::WEAPON_COUNT - 1));
 		state.weapon = w;
 		state.rounds = uint8_t(CLAMP(p_rounds, 0, int(PlanetNet::moves().gun(w).capacity)));
-		state.carried = uint16_t(CLAMP(p_carried, 0, 65535));
 		if (state.rounds > 0) {
 			state.flags |= PlanetNet::FLAG_CHAMBERED;
 		} else {

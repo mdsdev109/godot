@@ -2415,7 +2415,7 @@ void PlanetNetServer::_bind_methods() {
 	ADD_PROPERTY(PropertyInfo(Variant::INT, "max_rewind_ticks"), "set_max_rewind_ticks", "get_max_rewind_ticks");
 	ClassDB::bind_method(D_METHOD("get_entity_combat", "id"), &PlanetNetServer::get_entity_combat);
 	ClassDB::bind_method(D_METHOD("set_entity_loadout", "id", "moves"), &PlanetNetServer::set_entity_loadout);
-	ClassDB::bind_method(D_METHOD("set_entity_weapon", "id", "weapon", "rounds", "carried"), &PlanetNetServer::set_entity_weapon);
+	ClassDB::bind_method(D_METHOD("set_entity_weapon", "id", "weapon", "rounds"), &PlanetNetServer::set_entity_weapon);
 	ClassDB::bind_method(D_METHOD("set_bend", "ground_radius", "radius", "sea_radius", "fade_start", "fade_end"), &PlanetNetServer::set_bend);
 	ClassDB::bind_method(D_METHOD("shot_path", "from", "through", "range"), &PlanetNetServer::shot_path);
 	ClassDB::bind_method(D_METHOD("get_entity_muzzle", "id"), &PlanetNetServer::get_entity_muzzle);

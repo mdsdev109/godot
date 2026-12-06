@@ -548,15 +548,14 @@ public:
 	}
 	// A player's abilities, by move id per slot (0: empty). Its client predicts with them from the next
 	// snapshot on.
-	// What an entity carries (PlanetNet::WeaponKind: 0 the sword, 1 the bolt-action rifle), the rounds in it
-	// (at most its capacity; one chambered if any) and the rounds carried besides (planet-demo docs/SHOOTER.md).
-	void set_entity_weapon(int64_t p_id, int p_weapon, int p_rounds, int p_carried) {
+	// What an entity carries (PlanetNet::WeaponKind: 0 the sword, 1 the bolt-action rifle) and the rounds in it (at
+	// most its capacity; one chambered if any). planet-demo docs/SHOOTER.md.
+	void set_entity_weapon(int64_t p_id, int p_weapon, int p_rounds) {
 		Entity *e = entities.getptr(uint64_t(p_id));
 		ERR_FAIL_NULL(e);
 		const PlanetNet::Gun &gun = PlanetNet::moves().gun(uint8_t(CLAMP(p_weapon, 0, PlanetNet::WEAPON_COUNT - 1)));
 		e->walk.weapon = uint8_t(CLAMP(p_weapon, 0, PlanetNet::WEAPON_COUNT - 1));
 		e->walk.rounds = uint8_t(CLAMP(p_rounds, 0, int(gun.capacity)));
-		e->walk.carried = uint16_t(CLAMP(p_carried, 0, 65535));
 		if (e->walk.rounds > 0) {
 			e->walk.flags |= PlanetNet::FLAG_CHAMBERED;
 		} else {

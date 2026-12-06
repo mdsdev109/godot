@@ -146,11 +146,11 @@ struct WalkerState {
 	uint8_t loadout[ABILITY_SLOTS] = { ACTION_EMBER, ACTION_GUST, ACTION_SLAM, 0, 0, 0 };
 	uint16_t cooldown[ABILITY_SLOTS] = {};
 	uint8_t ability_latch = 0;
-	// What it carries (WeaponKind), the rounds in it -- the chambered one among them (FLAG_CHAMBERED) --
-	// and the rounds carried besides (planet-demo docs/SHOOTER.md).
+	// What it carries (WeaponKind) and the rounds in it, the chambered one among them (FLAG_CHAMBERED).
+	// Rounds besides are never short: a reload always fills it (planet-demo docs/SHOOTER.md -- the user: when to
+	// shoot and when to reload, not ammunition, is the choice).
 	uint8_t weapon = WEAPON_SWORD;
 	uint8_t rounds = 0;
-	uint16_t carried = 0;
 };
 
 // The walker's state on the wire beyond position and velocity, in one place for the server's writer
@@ -187,7 +187,6 @@ inline void write_walk(W &w, const WalkerState &s) {
 	w.u8(s.ability_latch);
 	w.u8(s.weapon);
 	w.u8(s.rounds);
-	w.u16(s.carried);
 }
 
 template <typename R>
@@ -221,7 +220,6 @@ inline void read_walk(R &r, WalkerState &s) {
 	s.ability_latch = r.u8();
 	s.weapon = r.u8();
 	s.rounds = r.u8();
-	s.carried = r.u16();
 }
 
 // The combat part of a walker state, for scripts (PlanetCharacter, PlanetNetClient).
@@ -240,7 +238,6 @@ inline Dictionary combat_of(const WalkerState &p_state) {
 	d["aim"] = p_state.aim;
 	d["weapon"] = int(p_state.weapon);
 	d["rounds"] = int(p_state.rounds);
-	d["carried"] = int(p_state.carried);
 	d["chambered"] = (p_state.flags & FLAG_CHAMBERED) != 0;
 	return d;
 }
@@ -253,7 +250,7 @@ inline bool same_walk(const WalkerState &a, const WalkerState &b) {
 			a.stamina == b.stamina && a.rest == b.rest && a.action == b.action && a.action_ticks == b.action_ticks &&
 			a.aim == b.aim && a.buffer == b.buffer && a.buffer_ticks == b.buffer_ticks && a.poise == b.poise &&
 			a.poise_rest == b.poise_rest && a.focus == b.focus && a.ability_latch == b.ability_latch &&
-			a.weapon == b.weapon && a.rounds == b.rounds && a.carried == b.carried &&
+			a.weapon == b.weapon && a.rounds == b.rounds &&
 			std::memcmp(a.loadout, b.loadout, sizeof(a.loadout)) == 0 && std::memcmp(a.cooldown, b.cooldown, sizeof(a.cooldown)) == 0;
 }
 
@@ -1605,7 +1602,7 @@ private:
 		if (p_intent >= INTENT_ABILITY && p_intent < INTENT_ABILITY + ABILITY_SLOTS && p_state.cooldown[p_intent - INTENT_ABILITY] > 0) {
 			return false;
 		}
-		// A gun's: a round to fire, one to chamber, room for more and more to put in.
+		// A gun's: a round to fire, one to chamber, room for more.
 		const Gun &gun = moves().gun(p_state.weapon);
 		if (gun.is_gun()) {
 			const bool chambered = (p_state.flags & FLAG_CHAMBERED) != 0;
@@ -1616,7 +1613,7 @@ private:
 				return !chambered && p_state.rounds > 0;
 			}
 			if (p_id == gun.reload) {
-				return p_state.rounds < gun.capacity && p_state.carried > 0;
+				return p_state.rounds < gun.capacity;
 			}
 		}
 		return true;
@@ -1716,9 +1713,7 @@ private:
 		if (p_move.load_at != 0 && r_out.action_ticks == p_move.load_at) {
 			const Gun &gun = moves().gun(r_out.weapon);
 			const uint32_t room = gun.capacity > r_out.rounds ? uint32_t(gun.capacity - r_out.rounds) : 0u;
-			const uint32_t n = MIN(MIN(room, uint32_t(gun.load)), uint32_t(r_out.carried));
-			r_out.rounds = uint8_t(r_out.rounds + n);
-			r_out.carried = uint16_t(r_out.carried - n);
+			r_out.rounds = uint8_t(r_out.rounds + MIN(room, uint32_t(gun.load)));
 		}
 		if (p_move.chamber_at != 0 && r_out.action_ticks == p_move.chamber_at && r_out.rounds > 0) {
 			r_out.flags |= FLAG_CHAMBERED;

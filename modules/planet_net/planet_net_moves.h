@@ -235,7 +235,7 @@ struct Gun {
 	uint8_t cycle = ACTION_NONE;
 	uint8_t reload = ACTION_NONE;
 	uint8_t capacity = 0; // rounds in the gun
-	uint8_t load = 0; // rounds a reload puts in at most
+	uint8_t load = 0; // rounds a reload puts in at most (never short of them)
 
 	bool is_gun() const { return fire != ACTION_NONE; }
 };
@@ -535,7 +535,7 @@ struct MoveTable {
 		cycle.cancel(INTO_DODGE, 0);
 
 		// The reload: five rounds by a clip, in at tick 40 of 54, and the bolt closed on the top one. A
-		// dodge cuts it short; before tick 40, nothing went in.
+		// dodge cuts it short; before tick 40, nothing went in. Rounds are never short: what costs is the time.
 		Move &reload = t.moves[ACTION_RELOAD_BOLT];
 		reload.name = "reload_bolt";
 		reload.kind = KIND_RELOAD;
