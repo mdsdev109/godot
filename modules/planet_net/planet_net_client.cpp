@@ -811,6 +811,20 @@ void PlanetNetClient::_handle(const LocalVector<uint8_t> &p_data) {
 				health_max = m;
 			}
 		} break;
+		case MSG_SHOT_END: {
+			Dictionary landed;
+			landed["shooter"] = int64_t(r.u64());
+			landed["tick"] = int(r.u32());
+			Vector3 end;
+			end.x = r.f64();
+			end.y = r.f64();
+			end.z = r.f64();
+			landed["end"] = end;
+			landed["target"] = int64_t(r.u64());
+			if (r.ok()) {
+				emit_signal(SNAME("shot_landed"), landed);
+			}
+		} break;
 		case MSG_CAST: {
 			Dictionary cast;
 			cast["caster"] = int64_t(r.u64());
@@ -826,6 +840,7 @@ void PlanetNetClient::_handle(const LocalVector<uint8_t> &p_data) {
 			end.y = r.f64();
 			end.z = r.f64();
 			cast["end"] = end;
+			cast["speed"] = double(r.f32());
 			if (r.ok()) {
 				emit_signal(SNAME("cast"), cast);
 			}
@@ -1199,4 +1214,6 @@ void PlanetNetClient::_bind_methods() {
 	// (PlanetNet::HitResult: 1 struck, 2 blocked, 3 guard broken, 4 dodged), attack, damage, health, point}.
 	ADD_SIGNAL(MethodInfo("hit", PropertyInfo(Variant::DICTIONARY, "hit")));
 	ADD_SIGNAL(MethodInfo("cast", PropertyInfo(Variant::DICTIONARY, "cast")));
+	// A bullet in flight (a cast with a speed) has landed: {shooter, tick it was fired, end, target (0 none)}.
+	ADD_SIGNAL(MethodInfo("shot_landed", PropertyInfo(Variant::DICTIONARY, "landed")));
 }

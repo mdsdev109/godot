@@ -43,6 +43,27 @@ void PlanetCharacter::step(const Vector2 &p_move, float p_yaw, int p_buttons, do
 	state = walker.step(state, in, p_dt);
 }
 
+Dictionary PlanetCharacter::get_gun_info(int p_weapon) {
+	using namespace PlanetNet;
+	Dictionary d;
+	if (p_weapon < 0 || p_weapon >= WEAPON_COUNT || !moves().gun(uint8_t(p_weapon)).is_gun()) {
+		return d;
+	}
+	const Gun &g = moves().gun(uint8_t(p_weapon));
+	d["name"] = String(g.name);
+	d["fire"] = int(g.fire);
+	d["cycle"] = int(g.cycle);
+	d["reload"] = int(g.reload);
+	d["capacity"] = int(g.capacity);
+	d["settle_ticks"] = int(g.settle_ticks);
+	d["spread_max"] = g.spread_max;
+	d["spread_min"] = g.spread_min;
+	d["glint"] = g.glint;
+	d["speed"] = g.speed;
+	d["instant"] = g.instant;
+	return d;
+}
+
 Dictionary PlanetCharacter::get_move_info(int p_id) {
 	using namespace PlanetNet;
 	Dictionary d;
@@ -186,6 +207,7 @@ void PlanetCharacter::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("is_dead"), &PlanetCharacter::is_dead);
 	ClassDB::bind_method(D_METHOD("get_poise_max"), &PlanetCharacter::get_poise_max);
 	ClassDB::bind_static_method("PlanetCharacter", D_METHOD("get_move_info", "id"), &PlanetCharacter::get_move_info);
+	ClassDB::bind_static_method("PlanetCharacter", D_METHOD("get_gun_info", "weapon"), &PlanetCharacter::get_gun_info);
 	ClassDB::bind_static_method("PlanetCharacter", D_METHOD("get_move_count"), &PlanetCharacter::get_move_count);
 	ClassDB::bind_static_method("PlanetCharacter", D_METHOD("get_move_table_hash"), &PlanetCharacter::get_move_table_hash);
 

@@ -244,6 +244,11 @@ struct Gun {
 	double spread_max = 0.05;
 	double spread_min = 0.0015;
 	bool glint = true;
+	// Travel (planet-demo docs/SHOOTER.md, "Travel time"): a shot's first `instant` metres are judged on the tick it is
+	// fired, its targets where its shooter saw them; past that it is a bullet the server moves `speed` m/s along its
+	// path, judged against what is there as it gets there. speed 0: all of it at once.
+	double speed = 800.0;
+	double instant = 100.0;
 
 	bool is_gun() const { return fire != ACTION_NONE; }
 };
@@ -565,6 +570,8 @@ struct MoveTable {
 		bolt.spread_max = 0.05; // 5 m at 100 m, just shouldered
 		bolt.spread_min = 0.0003; // 3 cm at 100 m, 45 cm at 1.5 km, settled
 		bolt.glint = true;
+		bolt.speed = 800.0; // 1.5 km in under 2 s
+		bolt.instant = 100.0; // an eighth of a second: about a connection's lag
 		t.guns[WEAPON_SWORD].name = "sword";
 
 		t.hash = t.compute_hash();
@@ -642,6 +649,8 @@ struct MoveTable {
 			d(g.spread_max);
 			d(g.spread_min);
 			u(g.glint);
+			d(g.speed);
+			d(g.instant);
 		}
 		return h;
 	}

@@ -411,7 +411,7 @@ void PlanetNetServer::_resolve_swings() {
 				emit_signal(SNAME("mirror_struck"), int64_t(attacker), int64_t(T.key), then);
 				continue;
 			}
-			_strike(attacker, *a, T.key, t, then);
+			_strike(attacker, walker_state(*a), T.key, t, then);
 		}
 	}
 }
@@ -466,7 +466,7 @@ void PlanetNetServer::_send_health(const Entity &p_entity) {
 	link.send(p_entity.owner_peer, CHANNEL_CONTROL, w.data(), true);
 }
 
-void PlanetNetServer::_send_cast(uint64_t p_caster, const Entity &p_entity, uint32_t p_start, const Vector3 *p_end) {
+void PlanetNetServer::_send_cast(uint64_t p_caster, const Entity &p_entity, uint32_t p_start, const Vector3 *p_end, float p_speed) {
 	const Vector3 end = p_end != nullptr ? *p_end : p_entity.walk.aim;
 	Writer w;
 	w.u8(MSG_CAST);
@@ -479,6 +479,7 @@ void PlanetNetServer::_send_cast(uint64_t p_caster, const Entity &p_entity, uint
 	w.f64(end.x);
 	w.f64(end.y);
 	w.f64(end.z);
+	w.f32(p_speed);
 	for (KeyValue<int, Client> &C : clients) {
 		const Client &c = C.value;
 		const View *seen = c.views.getptr(p_caster);
@@ -492,12 +493,14 @@ void PlanetNetServer::_send_cast(uint64_t p_caster, const Entity &p_entity, uint
 	cast["aim"] = p_entity.walk.aim;
 	cast["tick"] = int(p_start);
 	cast["end"] = end;
+	cast["speed"] = p_speed;
 	emit_signal(SNAME("cast"), cast);
 }
 
-// A shot from `r_attacker` (the move it is in), judged once on the tick it is fired: along its path from the
-// muzzle through the point it was aimed at (Walker::shot_path, bent as the planet is drawn), the first of the
-// ground, a collider, or a body's hit zones -- each body where the shooter saw it (`p_at`, as a swing's).
+// A shot from `r_attacker` (the move it is in), on the tick it is fired: its path from the muzzle through the point
+// it was aimed at, turned by its spread (Walker::shot_path_along, bent as the planet is drawn). Its first
+// Gun::instant metres are judged now, each body where the shooter saw it (`p_at`, as a swing's); the rest, if
+// nothing met it, flies as a bullet (_fly_bullets).
 void PlanetNetServer::_resolve_shot(uint64_t p_attacker, Entity &r_attacker, double p_at) {
 	const WalkerState shooter = walker_state(r_attacker);
 	const Move &m = moves().get(shooter.action);
@@ -524,39 +527,95 @@ void PlanetNetServer::_resolve_shot(uint64_t p_attacker, Entity &r_attacker, dou
 	}
 	LocalVector<Vector3> path;
 	walker.shot_path_along(from, way, m.range, path);
+	// Split where its instant part ends.
+	const bool flies = gun.speed > 0.0 && gun.instant < m.range;
+	LocalVector<Vector3> near;
+	LocalVector<Vector3> rest;
+	double run = 0.0;
+	near.push_back(path[0]);
+	for (uint32_t k = 0; k + 1 < path.size(); ++k) {
+		const double len = path[k].distance_to(path[k + 1]);
+		if (flies && run + len >= gun.instant && rest.is_empty()) {
+			const Vector3 cut = path[k].lerp(path[k + 1], len > 1e-9 ? (gun.instant - run) / len : 0.0);
+			near.push_back(cut);
+			rest.push_back(cut);
+		}
+		if (rest.is_empty()) {
+			near.push_back(path[k + 1]);
+		} else {
+			rest.push_back(path[k + 1]);
+		}
+		run += len;
+	}
+	const uint32_t start = tick - shooter.action_ticks;
+	r_attacker.cast_start = start;
+	ShotMeet meet;
+	if (_shot_meets(near, p_attacker, r_attacker.state.type, r_attacker.team, m.range, p_at, meet) || rest.size() < 2) {
+		const Vector3 end = meet.met ? meet.point : near[near.size() - 1];
+		_send_cast(p_attacker, r_attacker, start, &end);
+		_shot_done(p_attacker, shooter, start, from, meet, end, false);
+		return;
+	}
+	// In flight from where its instant part ended: everyone who sees the shooter is told, with its speed.
+	Bullet b;
+	b.shooter = p_attacker;
+	b.attack = shooter;
+	b.type = r_attacker.state.type;
+	b.team = r_attacker.team;
+	b.start = start;
+	b.from = from;
+	b.speed = gun.speed;
+	double along = 0.0;
+	for (uint32_t k = 0; k < rest.size(); ++k) {
+		if (k > 0) {
+			along += rest[k - 1].distance_to(rest[k]);
+		}
+		b.path.push_back(rest[k]);
+		b.along.push_back(along);
+	}
+	_send_cast(p_attacker, r_attacker, start, &rest[0], float(gun.speed));
+	bullets.push_back(b);
+}
+
+// A shot's path judged: the first of the ground or a collider (Walker::trace) and the bodies' hit zones along it --
+// each body where it was at tick `p_at` (rewound), or now (`p_at` < 0). Across sides only, as blows.
+bool PlanetNetServer::_shot_meets(const LocalVector<Vector3> &p_path, uint64_t p_shooter, uint16_t p_type, uint8_t p_team, double p_range, double p_at, ShotMeet &r_meet) {
+	r_meet = ShotMeet();
+	if (p_path.size() < 2) {
+		return false;
+	}
 	Vector3 ground_on;
 	int ground_chord = -1;
-	const bool ground = walker.trace(path, ground_on, nullptr, ground_chord);
+	const bool ground = walker.trace(p_path, ground_on, nullptr, ground_chord);
 	// How far along the path a point in chord k is: k and the fraction of the chord.
-	double ground_along = double(path.size());
+	double best_along = double(p_path.size());
 	if (ground) {
-		const double len = path[ground_chord].distance_to(path[ground_chord + 1]);
-		ground_along = double(ground_chord) + (len > 1e-9 ? path[ground_chord].distance_to(ground_on) / len : 0.0);
+		const double len = p_path[ground_chord].distance_to(p_path[ground_chord + 1]);
+		best_along = double(ground_chord) + (len > 1e-9 ? p_path[ground_chord].distance_to(ground_on) / len : 0.0);
+		r_meet.met = true;
+		r_meet.point = ground_on;
 	}
-	const int last = ground ? ground_chord : int(path.size()) - 2;
-	uint64_t best = 0;
-	double best_along = ground_along;
-	bool best_head = false;
-	Vector3 best_point;
-	Vector3 best_feet;
+	const int last = ground ? ground_chord : int(p_path.size()) - 2;
+	const Vector3 mid = (p_path[0] + p_path[p_path.size() - 1]) * 0.5;
+	const double reach = p_path[0].distance_to(p_path[p_path.size() - 1]) * 0.5 + p_range * 0.05 + 10.0;
 	for (KeyValue<uint64_t, Entity> &T : entities) {
 		Entity &t = T.value;
-		if (T.key == p_attacker || t.health_max <= 0) {
+		if (T.key == p_shooter || t.health_max <= 0) {
 			continue;
 		}
-		const bool both_players = t.state.type == ENTITY_TYPE_PLAYER && r_attacker.state.type == ENTITY_TYPE_PLAYER;
-		if (both_players ? !player_hits : (r_attacker.team != 0 && r_attacker.team == t.team)) {
+		const bool both_players = t.state.type == ENTITY_TYPE_PLAYER && p_type == ENTITY_TYPE_PLAYER;
+		if (both_players ? !player_hits : (p_team != 0 && p_team == t.team)) {
 			continue;
 		}
-		if (t.state.position.distance_squared_to(from) > (m.range + 10.0) * (m.range + 10.0)) {
+		if (t.state.position.distance_squared_to(mid) > reach * reach) {
 			continue;
 		}
-		const Vector3 feet = get_entity_position_at(int64_t(T.key), p_at);
+		const Vector3 feet = p_at >= 0.0 ? get_entity_position_at(int64_t(T.key), p_at) : t.state.position;
 		const Vector3 up = walker.up_at(feet);
 		const bool low = has_walker(t) && Walker::low_body(walker_state(t));
 		for (int c = 0; c <= last; ++c) {
-			const Vector3 &pa = path[c];
-			const Vector3 &pb = path[c + 1];
+			const Vector3 &pa = p_path[c];
+			const Vector3 &pb = p_path[c + 1];
 			const double half = pa.distance_to(pb) * 0.5 + 2.5;
 			if (feet.distance_squared_to((pa + pb) * 0.5) > half * half) {
 				continue;
@@ -565,40 +624,92 @@ void PlanetNetServer::_resolve_shot(uint64_t p_attacker, Entity &r_attacker, dou
 			const double f = Walker::shot_body(pa, pb, feet, up, low, head);
 			if (f >= 0.0 && double(c) + f < best_along) {
 				best_along = double(c) + f;
-				best = T.key;
-				best_head = head;
-				best_point = pa.lerp(pb, f);
-				best_feet = feet;
+				r_meet.met = true;
+				r_meet.target = T.key;
+				r_meet.head = head;
+				r_meet.point = pa.lerp(pb, f);
+				r_meet.feet = feet;
 			}
 			if (f >= 0.0) {
 				break; // its nearest meeting is in the first chord that meets it
 			}
 		}
 	}
-	Vector3 end = ground ? ground_on : path[path.size() - 1];
-	if (best != 0) {
-		end = best_point;
-		Entity *t = entities.getptr(best);
-		if (t->mirror) {
-			emit_signal(SNAME("mirror_struck"), int64_t(p_attacker), int64_t(best), best_feet);
-		} else {
-			_strike(p_attacker, r_attacker, best, *t, best_point, best_head);
+	return r_meet.met;
+}
+
+// A shot's end: what it met struck (a body), and the scripts told (`shot`).
+void PlanetNetServer::_shot_done(uint64_t p_shooter, const WalkerState &p_attack, uint32_t p_start, const Vector3 &p_from, const ShotMeet &p_meet, const Vector3 &p_end, bool p_flown) {
+	if (p_meet.target != 0) {
+		Entity *t = entities.getptr(p_meet.target);
+		if (t != nullptr) {
+			if (t->mirror) {
+				emit_signal(SNAME("mirror_struck"), int64_t(p_shooter), int64_t(p_meet.target), p_meet.feet);
+			} else {
+				_strike(p_shooter, p_attack, p_meet.target, *t, p_meet.point, p_meet.head);
+			}
 		}
 	}
 	++shots_resolved;
-	// Everyone who sees the shooter, the shooter too, is told where it was aimed and where it stopped.
-	r_attacker.cast_start = tick - shooter.action_ticks;
-	_send_cast(p_attacker, r_attacker, r_attacker.cast_start, &end);
 	Dictionary shot;
-	shot["shooter"] = int64_t(p_attacker);
-	shot["from"] = from;
-	shot["aim"] = shooter.aim;
-	shot["end"] = end;
-	shot["target"] = int64_t(best);
-	shot["head"] = best_head;
-	shot["ground"] = best == 0 && ground;
+	shot["shooter"] = int64_t(p_shooter);
+	shot["from"] = p_from;
+	shot["aim"] = p_attack.aim;
+	shot["end"] = p_end;
+	shot["target"] = int64_t(p_meet.target);
+	shot["head"] = p_meet.head;
+	shot["ground"] = p_meet.met && p_meet.target == 0;
 	shot["tick"] = int(tick);
+	shot["fired"] = int(p_start);
+	shot["flown"] = p_flown;
 	emit_signal(SNAME("shot"), shot);
+}
+
+// Bullets in flight, a tick each: moved along their paths, judged against what is there now; landed, struck and told.
+void PlanetNetServer::_fly_bullets(double p_dt) {
+	for (uint32_t i = 0; i < bullets.size();) {
+		Bullet &b = bullets[i];
+		const double to = b.flown + b.speed * p_dt;
+		const double total = b.along[b.along.size() - 1];
+		// This tick's stretch, as points.
+		LocalVector<Vector3> stretch;
+		for (uint32_t k = 0; k + 1 < b.path.size(); ++k) {
+			const double a0 = b.along[k];
+			const double a1 = b.along[k + 1];
+			if (a1 < b.flown || a0 > to) {
+				continue;
+			}
+			const double len = MAX(a1 - a0, 1e-9);
+			if (stretch.is_empty()) {
+				stretch.push_back(b.path[k].lerp(b.path[k + 1], CLAMP((b.flown - a0) / len, 0.0, 1.0)));
+			}
+			stretch.push_back(b.path[k].lerp(b.path[k + 1], CLAMP((to - a0) / len, 0.0, 1.0)));
+		}
+		ShotMeet meet;
+		const bool met = _shot_meets(stretch, b.shooter, b.type, b.team, b.speed * p_dt, -1.0, meet);
+		if (met || to >= total) {
+			const Vector3 end = met ? meet.point : b.path[b.path.size() - 1];
+			Writer w;
+			w.u8(MSG_SHOT_END);
+			w.u64(b.shooter);
+			w.u32(b.start);
+			w.f64(end.x);
+			w.f64(end.y);
+			w.f64(end.z);
+			w.u64(meet.target);
+			for (KeyValue<int, Client> &C : clients) {
+				if (C.value.welcomed) {
+					link.send(C.key, CHANNEL_CONTROL, w.data(), true);
+				}
+			}
+			const Bullet done = b;
+			bullets.remove_at_unordered(i);
+			_shot_done(done.shooter, done.attack, done.start, done.from, meet, end, true);
+			continue;
+		}
+		b.flown = to;
+		++i;
+	}
 }
 
 // Uniform in [0, 1): the server's own, for a shot's spread (xorshift64*, seeded from the clock at start).
@@ -612,8 +723,8 @@ double PlanetNetServer::_shot_random() {
 	return double((shot_rng * 0x2545F4914F6CDD1Dull) >> 11) * (1.0 / 9007199254740992.0);
 }
 
-void PlanetNetServer::_strike(uint64_t p_attacker, Entity &r_attacker, uint64_t p_target, Entity &r_target, const Vector3 &p_at, bool p_head) {
-	const uint8_t attack = r_attacker.walk.action;
+void PlanetNetServer::_strike(uint64_t p_attacker, const WalkerState &p_attack, uint64_t p_target, Entity &r_target, const Vector3 &p_at, bool p_head) {
+	const uint8_t attack = p_attack.action;
 	const Move &m = moves().get(attack);
 	const bool walks = has_walker(r_target);
 	uint8_t result = HIT_STRUCK;
@@ -623,9 +734,9 @@ void PlanetNetServer::_strike(uint64_t p_attacker, Entity &r_attacker, uint64_t 
 		// The one rule for a blow on a walker (Walker::strike), offline play's too; a shot's, Walker::shot_strike.
 		WalkerState ts = walker_state(r_target);
 		if (m.shape == SHAPE_SHOT) {
-			result = walker.shot_strike(walker_state(r_attacker), ts, p_head, reaction, damage);
+			result = walker.shot_strike(p_attack, ts, p_head, reaction, damage);
 		} else {
-			result = walker.strike(walker_state(r_attacker), ts, reaction, damage, GUARD_BREAK_PUSH);
+			result = walker.strike(p_attack, ts, reaction, damage, GUARD_BREAK_PUSH);
 		}
 		store_walker_state(r_target, ts);
 
@@ -1156,7 +1267,7 @@ void PlanetNetServer::strike(int64_t p_attacker, int64_t p_target, const Vector3
 	if (a == nullptr || t == nullptr || t->mirror || t->health_max <= 0) {
 		return;
 	}
-	_strike(uint64_t(p_attacker), *a, uint64_t(p_target), *t, p_at);
+	_strike(uint64_t(p_attacker), walker_state(*a), uint64_t(p_target), *t, p_at);
 }
 
 namespace {
@@ -1507,6 +1618,7 @@ void PlanetNetServer::_step() {
 	walker.body_feet.clear();
 	walker.body_radii.clear();
 	_resolve_swings();
+	_fly_bullets(dt);
 	for (KeyValue<uint64_t, Entity> &E : entities) {
 		// An aim, for every client to draw its glint by (Walker::aim_word).
 		E.value.state.aim = has_walker(E.value) ? walker.aim_word(walker_state(E.value)) : 0;

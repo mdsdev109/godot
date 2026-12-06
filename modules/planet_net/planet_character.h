@@ -288,6 +288,9 @@ public:
 	// The move table (planet_net_moves.h), for whoever draws or shows the moves: a move by id as a
 	// Dictionary of its fields, how many ids there are, and the table's hash.
 	static Dictionary get_move_info(int p_id);
+	// A gun's row (PlanetNet::Gun), by WeaponKind: {name, fire, cycle, reload, capacity, settle_ticks, spread_max,
+	// spread_min, glint, speed, instant}; {} for one that is no gun.
+	static Dictionary get_gun_info(int p_weapon);
 	static int get_move_count() { return PlanetNet::ACTION_COUNT; }
 	static int64_t get_move_table_hash() { return int64_t(PlanetNet::moves().hash); }
 };

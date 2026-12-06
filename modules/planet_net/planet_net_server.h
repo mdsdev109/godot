@@ -248,12 +248,38 @@ private:
 	void _send_snapshot(int p_peer, Client &r_client);
 	void _record_history(Entity &r_entity);
 	void _resolve_swings();
-	void _strike(uint64_t p_attacker, Entity &r_attacker, uint64_t p_target, Entity &r_target, const Vector3 &p_at, bool p_head = false);
+	void _strike(uint64_t p_attacker, const PlanetNet::WalkerState &p_attack, uint64_t p_target, Entity &r_target, const Vector3 &p_at, bool p_head = false);
 	void _resolve_shot(uint64_t p_attacker, Entity &r_attacker, double p_at);
+	// What a shot's path meets first (_shot_meets): the ground or a collider, or a body's hit zones -- bodies where
+	// its shooter saw them (a tick, rewound) or, for a bullet in flight, where they are now (p_at < 0).
+	struct ShotMeet {
+		bool met = false;
+		uint64_t target = 0; // 0: the ground or a collider
+		bool head = false;
+		Vector3 point;
+		Vector3 feet;
+	};
+	bool _shot_meets(const LocalVector<Vector3> &p_path, uint64_t p_shooter, uint16_t p_type, uint8_t p_team, double p_range, double p_at, ShotMeet &r_meet);
+	void _shot_done(uint64_t p_shooter, const PlanetNet::WalkerState &p_attack, uint32_t p_start, const Vector3 &p_from, const ShotMeet &p_meet, const Vector3 &p_end, bool p_flown);
+	// Bullets in flight (Gun::speed, Gun::instant): the rest of a shot past its instant part, moved each tick.
+	struct Bullet {
+		uint64_t shooter = 0;
+		PlanetNet::WalkerState attack; // the shooter as it fired: the move, its damage, where from
+		uint16_t type = 0;
+		uint8_t team = 0;
+		uint32_t start = 0; // the tick it was fired
+		Vector3 from;
+		LocalVector<Vector3> path; // true points, from where the instant part ended
+		LocalVector<double> along; // metres along it to each point
+		double flown = 0.0; // metres along it so far
+		double speed = 0.0;
+	};
+	LocalVector<Bullet> bullets;
+	void _fly_bullets(double p_dt);
 	double _shot_random();
 	uint64_t shot_rng = 0;
 	double shot_spread = 1.0;
-	void _send_cast(uint64_t p_caster, const Entity &p_entity, uint32_t p_start, const Vector3 *p_end = nullptr);
+	void _send_cast(uint64_t p_caster, const Entity &p_entity, uint32_t p_start, const Vector3 *p_end = nullptr, float p_speed = 0.0f);
 	void _send_health(const Entity &p_entity);
 	void _send_welcome(int p_peer, uint64_t p_entity, const Transform3D *p_carry = nullptr);
 	static PlanetNet::WalkerInput _input_for(const Client &p_client, uint32_t p_tick, const PlanetNet::WalkerInput &p_input);
