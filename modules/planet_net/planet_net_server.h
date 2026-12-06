@@ -250,7 +250,7 @@ private:
 	void _resolve_swings();
 	void _strike(uint64_t p_attacker, Entity &r_attacker, uint64_t p_target, Entity &r_target, const Vector3 &p_at, bool p_head = false);
 	void _resolve_shot(uint64_t p_attacker, Entity &r_attacker, double p_at);
-	void _send_cast(uint64_t p_caster, const Entity &p_entity, uint32_t p_start);
+	void _send_cast(uint64_t p_caster, const Entity &p_entity, uint32_t p_start, const Vector3 *p_end = nullptr);
 	void _send_health(const Entity &p_entity);
 	void _send_welcome(int p_peer, uint64_t p_entity, const Transform3D *p_carry = nullptr);
 	static PlanetNet::WalkerInput _input_for(const Client &p_client, uint32_t p_tick, const PlanetNet::WalkerInput &p_input);
@@ -568,6 +568,7 @@ public:
 		walker.set_bend(p_ground_radius, p_radius, p_sea_radius, p_fade_start, p_fade_end);
 	}
 	PackedVector3Array shot_path(const Vector3 &p_from, const Vector3 &p_through, double p_range) const { return walker.shot_path_points(p_from, p_through, p_range); }
+	Dictionary get_bend() const { return walker.bend_info(); }
 	Vector3 get_entity_muzzle(int64_t p_id) const {
 		const Entity *e = entities.getptr(uint64_t(p_id));
 		return e != nullptr ? walker.muzzle(walker_state(*e)) : Vector3();

@@ -358,6 +358,7 @@ public:
 	PackedVector3Array drawn_path(const Vector3 &p_eye, const Vector3 &p_dir, double p_range, double p_amount) const { return walker.drawn_path_points(p_eye, p_dir, p_range, p_amount); }
 	Dictionary trace_path(const PackedVector3Array &p_points) const { return walker.trace_points(p_points); }
 	Vector3 get_predicted_muzzle() const { return walker.muzzle(predicted); }
+	Dictionary get_bend() const { return walker.bend_info(); }
 	// For drawing: between the last two predicted ticks by this frame's place between them (a tick behind
 	// the newest). The game's decisions take the newest, get_predicted_position.
 	Vector3 get_predicted_display_position() const;

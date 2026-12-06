@@ -821,6 +821,11 @@ void PlanetNetClient::_handle(const LocalVector<uint8_t> &p_data) {
 			aim.z = r.f64();
 			cast["aim"] = aim;
 			cast["tick"] = int(r.u32());
+			Vector3 end;
+			end.x = r.f64();
+			end.y = r.f64();
+			end.z = r.f64();
+			cast["end"] = end;
 			if (r.ok()) {
 				emit_signal(SNAME("cast"), cast);
 			}
@@ -1138,6 +1143,7 @@ void PlanetNetClient::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("drawn_path", "eye", "dir", "range", "amount"), &PlanetNetClient::drawn_path);
 	ClassDB::bind_method(D_METHOD("trace_path", "points"), &PlanetNetClient::trace_path);
 	ClassDB::bind_method(D_METHOD("get_predicted_muzzle"), &PlanetNetClient::get_predicted_muzzle);
+	ClassDB::bind_method(D_METHOD("get_bend"), &PlanetNetClient::get_bend);
 	ClassDB::bind_method(D_METHOD("is_inside", "point"), &PlanetNetClient::is_inside);
 	ClassDB::bind_method(D_METHOD("get_predicted_rotation"), &PlanetNetClient::get_predicted_rotation);
 	ClassDB::bind_method(D_METHOD("get_predicted_display_position"), &PlanetNetClient::get_predicted_display_position);

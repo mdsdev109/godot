@@ -1118,6 +1118,17 @@ struct Walker {
 		bend_fade_start = p_fade_start;
 		bend_fade_end = p_fade_end;
 	}
+	// {ground_radius, radius, sea_radius, fade_start, fade_end}: what a script can compare between a server and its
+	// client (they must bend alike).
+	Dictionary bend_info() const {
+		Dictionary d;
+		d["ground_radius"] = bend_ground_radius;
+		d["radius"] = bend_radius;
+		d["sea_radius"] = bend_sea_radius;
+		d["fade_start"] = bend_fade_start;
+		d["fade_end"] = bend_fade_end;
+		return d;
+	}
 	PackedVector3Array shot_path_points(const Vector3 &p_from, const Vector3 &p_through, double p_range) const {
 		LocalVector<Vector3> points;
 		shot_path(p_from, p_through, p_range, points);
@@ -1636,13 +1647,13 @@ private:
 		}
 		Vector3 face = _start_face(p_in, m, p_g);
 		if (m.shape == SHAPE_SHOT) {
-			// The point it is aimed through, kept within its range; with none, straight ahead at the muzzle's
-			// height. The round leaves the gun.
+			// The point it is aimed through, as it was aimed (the path is cut at the range, not the point: drawn
+			// back toward the feet along a true line, a point in the sky past the range came off the bent path,
+			// and the shot curved up -- the user, 2026-12-05); with none, straight ahead at the muzzle's height.
+			// The round leaves the gun.
 			Vector3 off = p_g.aim;
 			if (off.length_squared() < 1e-6) {
 				off = face * m.range + p_g.up * muzzle_height;
-			} else if (off.length() > m.range) {
-				off *= m.range / off.length();
 			}
 			r_out.aim = p_in.position + off;
 			const Vector3 flat = off - p_g.up * off.dot(p_g.up);

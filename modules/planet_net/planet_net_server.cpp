@@ -356,9 +356,9 @@ void PlanetNetServer::_resolve_swings() {
 		}
 		const Move &m = moves().get(a->walk.action);
 		const uint32_t start = tick - a->walk.action_ticks;
-		if ((m.shape == SHAPE_AREA || m.shape == SHAPE_SHOT) && a->cast_start != start) {
-			// An aimed move begun -- or a shot fired -- everyone who sees the caster is told where it lands (or
-			// what it was aimed through), to draw it.
+		if (m.shape == SHAPE_AREA && a->cast_start != start) {
+			// An aimed move begun: everyone who sees the caster is told where it lands, to draw it. (A shot is told
+			// once judged, with where it stopped: _resolve_shot.)
 			a->cast_start = start;
 			_send_cast(attacker, *a, start);
 		}
@@ -466,7 +466,8 @@ void PlanetNetServer::_send_health(const Entity &p_entity) {
 	link.send(p_entity.owner_peer, CHANNEL_CONTROL, w.data(), true);
 }
 
-void PlanetNetServer::_send_cast(uint64_t p_caster, const Entity &p_entity, uint32_t p_start) {
+void PlanetNetServer::_send_cast(uint64_t p_caster, const Entity &p_entity, uint32_t p_start, const Vector3 *p_end) {
+	const Vector3 end = p_end != nullptr ? *p_end : p_entity.walk.aim;
 	Writer w;
 	w.u8(MSG_CAST);
 	w.u64(p_caster);
@@ -475,6 +476,9 @@ void PlanetNetServer::_send_cast(uint64_t p_caster, const Entity &p_entity, uint
 	w.f64(p_entity.walk.aim.y);
 	w.f64(p_entity.walk.aim.z);
 	w.u32(p_start);
+	w.f64(end.x);
+	w.f64(end.y);
+	w.f64(end.z);
 	for (KeyValue<int, Client> &C : clients) {
 		const Client &c = C.value;
 		const View *seen = c.views.getptr(p_caster);
@@ -487,6 +491,7 @@ void PlanetNetServer::_send_cast(uint64_t p_caster, const Entity &p_entity, uint
 	cast["move"] = int(p_entity.walk.action);
 	cast["aim"] = p_entity.walk.aim;
 	cast["tick"] = int(p_start);
+	cast["end"] = end;
 	emit_signal(SNAME("cast"), cast);
 }
 
@@ -561,6 +566,9 @@ void PlanetNetServer::_resolve_shot(uint64_t p_attacker, Entity &r_attacker, dou
 		}
 	}
 	++shots_resolved;
+	// Everyone who sees the shooter, the shooter too, is told where it was aimed and where it stopped.
+	r_attacker.cast_start = tick - shooter.action_ticks;
+	_send_cast(p_attacker, r_attacker, r_attacker.cast_start, &end);
 	Dictionary shot;
 	shot["shooter"] = int64_t(p_attacker);
 	shot["from"] = from;
@@ -2418,6 +2426,7 @@ void PlanetNetServer::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("set_entity_weapon", "id", "weapon", "rounds"), &PlanetNetServer::set_entity_weapon);
 	ClassDB::bind_method(D_METHOD("set_bend", "ground_radius", "radius", "sea_radius", "fade_start", "fade_end"), &PlanetNetServer::set_bend);
 	ClassDB::bind_method(D_METHOD("shot_path", "from", "through", "range"), &PlanetNetServer::shot_path);
+	ClassDB::bind_method(D_METHOD("get_bend"), &PlanetNetServer::get_bend);
 	ClassDB::bind_method(D_METHOD("get_entity_muzzle", "id"), &PlanetNetServer::get_entity_muzzle);
 	ADD_SIGNAL(MethodInfo("shot", PropertyInfo(Variant::DICTIONARY, "shot")));
 	ClassDB::bind_method(D_METHOD("set_player_hits", "on"), &PlanetNetServer::set_player_hits);
