@@ -39,6 +39,8 @@
 class JoltPlanetShape3D final : public JoltShape3D {
 	PlanetFieldData field;
 	LocalVector<PlanetFootprint> exclusions;
+	// The height edits' stamp over this patch (PlanetShape3D packs it): the shape rebuilds when it changes.
+	int64_t edits_stamp = 0;
 	PlanetLattice lattice;
 
 	// Which patch of the planet this shape covers. The owning body must sit at the matching patch

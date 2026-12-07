@@ -35,6 +35,7 @@
 #include "core/math/planet_biome.h"
 #include "core/math/planet_coast.h"
 #include "core/math/planet_hash_noise.h"
+#include "core/math/planet_height_edits.h"
 #include "core/math/planet_landform.h"
 #include "core/math/vector3.h"
 
@@ -307,6 +308,15 @@ struct PlanetFieldData {
 	PlanetMacroMapRef macro_map;
 	PlanetBiomeTable biomes;
 
+	// Terraforming (planet_height_edits.h): a height added to the surface, the last thing before the floor. NOT
+	// compared by planet_field_equal(): an edit replaces the snapshot, and every collider patch would rebuild for a
+	// brush stroke anywhere on the planet. A patch compares PlanetHeightEditsData::stamp_over() its own ground instead
+	// (PlanetShape3D packs it as `edits_stamp`, JoltPlanetShape3D compares it) -- leave that out and an edit never
+	// reaches the collider, as INVARIANTS.md warns of every field member.
+	PlanetHeightEditsRef height_edits;
+	double edit_offset(const Vector3 &p_unit_dir) const { return height_edits ? height_edits->sample(p_unit_dir) : 0.0; }
+	double edit_bound() const { return height_edits ? height_edits->max_abs : 0.0; }
+
 	// Metres of elevation swing contributed directly by the macro height channel, before any biome
 	// noise. This is what makes continents and ocean basins, as opposed to local terrain.
 	double macro_height_scale = 0.0;
@@ -538,7 +548,7 @@ struct PlanetFieldData {
 		float hi = 0.f;
 		get_extreme_terms(max_amp, min_off, max_off, lo, hi);
 		const double contrib = max_amp * double(lo < 0.f ? lo : 0.f);
-		return apply_floor(base_radius + min_off + contrib - coast_displacement_bound());
+		return apply_floor(base_radius + min_off + contrib - coast_displacement_bound() - edit_bound());
 	}
 	double get_max_radius() const {
 		double max_amp = 0.0;
@@ -548,7 +558,7 @@ struct PlanetFieldData {
 		float hi = 0.f;
 		get_extreme_terms(max_amp, min_off, max_off, lo, hi);
 		const double contrib = max_amp * double(hi > 0.f ? hi : 0.f);
-		return apply_floor(base_radius + max_off + contrib + coast_displacement_bound());
+		return apply_floor(base_radius + max_off + contrib + coast_displacement_bound() + edit_bound());
 	}
 
 	// Radius for one unit direction.
@@ -564,7 +574,7 @@ struct PlanetFieldData {
 		const double unshelved = eval_unshelved_offset(p_unit_dir, terrace_strength, plateau_strength, landform_strength);
 		const double offset = apply_terracing(unshelved, terrace_strength) + plateau_offset(p_unit_dir, plateau_strength)
 				+ landform_offset(p_unit_dir, landform_strength);
-		return apply_floor(base_radius + coast_offset(p_unit_dir, offset));
+		return apply_floor(base_radius + coast_offset(p_unit_dir, offset) + edit_offset(p_unit_dir));
 	}
 
 	double eval_unshelved_offset(const Vector3 &p_unit_dir, float &r_terrace_strength) const {
@@ -638,7 +648,7 @@ struct PlanetFieldData {
 					local_fbm, local_shape, warp, float(slope_erosion), float(local_amplitude));
 			const double offset = apply_terracing(base_offset + local_amplitude * double(p_noise[i]), terrace_strength)
 					+ plateau_offset(p_dirs[i], plateau_strength) + landform_offset(p_dirs[i], landform_strength);
-			r_radius[i] = apply_floor(base_radius + coast_offset(p_dirs[i], offset));
+			r_radius[i] = apply_floor(base_radius + coast_offset(p_dirs[i], offset) + edit_offset(p_dirs[i]));
 		}
 	}
 
@@ -733,6 +743,10 @@ struct PlanetFieldData {
 			const double profile_slope = 2.0 + double(coast.cliff_height) / double(coast.cliff_width);
 			const double character_slope = (double(coast.cliff_height) + 10.0) * 32.0 * PERLIN_3D_LIPSCHITZ_PER_LATTICE_UNIT / double(coast.character_period);
 			result = 4.0 * ((result + outline_slope) * profile_slope + character_slope);
+		}
+		// Terraforming's slope adds on top of whatever the ground had (planet_height_edits.h).
+		if (height_edits) {
+			result += height_edits->max_gradient;
 		}
 		return result;
 	}

@@ -220,6 +220,36 @@ void PlanetField3D::set_macro_map(const Ref<PlanetMacroMap3D> &p_map) {
 	}
 	_rebuild_macro_map();
 }
+void PlanetField3D::set_height_edits(const Ref<PlanetHeightEdits3D> &p_edits) {
+	if (height_edits == p_edits) {
+		return;
+	}
+	if (height_edits.is_valid()) {
+		height_edits->disconnect_changed(callable_mp(this, &PlanetField3D::_height_edits_reconfigured));
+		height_edits->disconnect(SNAME("edited"), callable_mp(this, &PlanetField3D::_height_edits_edited));
+	}
+	height_edits = p_edits;
+	if (height_edits.is_valid()) {
+		height_edits->connect_changed(callable_mp(this, &PlanetField3D::_height_edits_reconfigured));
+		height_edits->connect(SNAME("edited"), callable_mp(this, &PlanetField3D::_height_edits_edited));
+	}
+	_height_edits_reconfigured();
+}
+
+Ref<PlanetHeightEdits3D> PlanetField3D::get_height_edits() const {
+	return height_edits;
+}
+
+void PlanetField3D::_height_edits_reconfigured() {
+	data.height_edits = height_edits.is_valid() ? height_edits->get_snapshot() : PlanetHeightEditsRef();
+	emit_changed();
+}
+
+void PlanetField3D::_height_edits_edited(const Array &p_rects) {
+	data.height_edits = height_edits.is_valid() ? height_edits->get_snapshot() : PlanetHeightEditsRef();
+	emit_signal(SNAME("height_edits_changed"), p_rects);
+}
+
 Ref<PlanetMacroMap3D> PlanetField3D::get_macro_map() const {
 	return macro_map;
 }
@@ -601,6 +631,9 @@ void PlanetField3D::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("eval_noise_at", "position"), &PlanetField3D::eval_noise_at);
 	ClassDB::bind_static_method("PlanetField3D", D_METHOD("get_noise_glsl"), &PlanetField3D::get_noise_glsl);
 	ClassDB::bind_method(D_METHOD("set_macro_map", "map"), &PlanetField3D::set_macro_map);
+	ClassDB::bind_method(D_METHOD("set_height_edits", "edits"), &PlanetField3D::set_height_edits);
+	ClassDB::bind_method(D_METHOD("get_height_edits"), &PlanetField3D::get_height_edits);
+	ADD_SIGNAL(MethodInfo("height_edits_changed", PropertyInfo(Variant::ARRAY, "rects")));
 	ClassDB::bind_method(D_METHOD("get_macro_map"), &PlanetField3D::get_macro_map);
 	ClassDB::bind_method(D_METHOD("set_biome_profiles", "profiles"), &PlanetField3D::set_biome_profiles);
 	ClassDB::bind_method(D_METHOD("get_biome_profiles"), &PlanetField3D::get_biome_profiles);

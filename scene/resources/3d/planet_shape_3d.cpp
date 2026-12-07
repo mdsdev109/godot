@@ -197,11 +197,55 @@ void PlanetShape3D::_update_shape() {
 	data["patch_j"] = patch_j;
 	data["patches_per_axis"] = patches_per_axis;
 	data["exclusions"] = exclusions;
+	// Terraforming travels by registry id, as the macro map does, with a stamp of this patch's own ground: the
+	// backend rebuilds when that changes, and only then (planet_field.h, `height_edits`).
+	Ref<PlanetHeightEdits3D> edits = field->get_height_edits();
+	data["edits_id"] = edits.is_valid() ? int64_t(edits->get_registry_id()) : int64_t(0);
+	edits_stamp = _edits_stamp();
+	data["edits_stamp"] = edits_stamp;
 	PhysicsServer3D::get_singleton()->shape_set_data(get_shape(), data);
 	Shape3D::_update_shape();
 }
 
 void PlanetShape3D::_field_changed() {
+	_update_shape();
+	emit_changed();
+}
+
+// The uv rectangle this patch covers on its face, from its corners (the lattice's faces are the macro map's, in the
+// same order), and the edits' stamp over it.
+int64_t PlanetShape3D::_edits_stamp() const {
+	if (field.is_null()) {
+		return 0;
+	}
+	const PlanetHeightEditsRef &edits = field->get_data().height_edits;
+	if (!edits || edits->is_empty()) {
+		return 0;
+	}
+	PlanetLattice corners;
+	corners.resolution = uint32_t(MAX(patches_per_axis, 1));
+	double u0 = 1e9, v0 = 1e9, u1 = -1e9, v1 = -1e9;
+	for (int k = 0; k < 4; ++k) {
+		const Vector3 d = corners.vertex_direction(face, uint32_t(patch_i + (k & 1)), uint32_t(patch_j + ((k >> 1) & 1)));
+		double u = 0.0;
+		double v = 0.0;
+		if (PlanetHeightEdits::face_uv_on(face, d, u, v)) {
+			u0 = MIN(u0, u);
+			v0 = MIN(v0, v);
+			u1 = MAX(u1, u);
+			v1 = MAX(v1, v);
+		}
+	}
+	if (u1 < u0) {
+		return 0;
+	}
+	return int64_t(edits->stamp_over(face, u0, v0, u1, v1));
+}
+
+void PlanetShape3D::_height_edits_changed(const Array &p_rects) {
+	if (field.is_null() || _edits_stamp() == edits_stamp) {
+		return;
+	}
 	_update_shape();
 	emit_changed();
 }
@@ -214,10 +258,12 @@ void PlanetShape3D::set_field(const Ref<PlanetField3D> &p_field) {
 	// and stop containing f.
 	if (field.is_valid()) {
 		field->disconnect_changed(callable_mp(this, &PlanetShape3D::_field_changed));
+		field->disconnect(SNAME("height_edits_changed"), callable_mp(this, &PlanetShape3D::_height_edits_changed));
 	}
 	field = p_field;
 	if (field.is_valid()) {
 		field->connect_changed(callable_mp(this, &PlanetShape3D::_field_changed));
+		field->connect(SNAME("height_edits_changed"), callable_mp(this, &PlanetShape3D::_height_edits_changed));
 	}
 	_update_shape();
 	emit_changed();

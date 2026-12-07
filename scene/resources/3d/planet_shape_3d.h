@@ -65,8 +65,13 @@ class PlanetShape3D : public Shape3D {
 	int patches_per_axis = 1;
 	// Dug footprints this patch must not collide inside: see core/math/planet_dig.h.
 	PackedFloat64Array exclusions;
+	// The field's height edits over this patch, as last told to the server: an edit elsewhere leaves it, and the
+	// patch, alone.
+	int64_t edits_stamp = 0;
 
 	void _field_changed();
+	void _height_edits_changed(const Array &p_rects);
+	int64_t _edits_stamp() const;
 
 protected:
 	static void _bind_methods();

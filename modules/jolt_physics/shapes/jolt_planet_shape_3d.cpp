@@ -156,6 +156,9 @@ void JoltPlanetShape3D::set_data(const Variant &p_data) {
 	new_field.landforms.riser = data.get("landform_riser", 0.12);
 	new_field.biomes.kernel_radius = float(double(data.get("biome_kernel_radius", 0.55)));
 	new_field.macro_map = PlanetMacroMapRegistry::get(uint64_t(int64_t(data.get("macro_map_id", 0))));
+	// Terraforming: the current snapshot, and the stamp of this patch's ground in it (planet_field.h).
+	new_field.height_edits = PlanetHeightEditsRegistry::get(uint64_t(int64_t(data.get("edits_id", 0))));
+	const int64_t new_edits_stamp = int64_t(data.get("edits_stamp", 0));
 
 	const PackedFloat64Array biome_data = data.get("biomes", PackedFloat64Array());
 	new_field.biomes.count = MIN(int(biome_data.size() / 13), PlanetBiomeTable::MAX_BIOMES);
@@ -201,12 +204,13 @@ void JoltPlanetShape3D::set_data(const Variant &p_data) {
 
 	// Footprints are compared too: like a field member missing from planet_field_equal(), a changed
 	// exclusion that does not count as a change would never reach the collider.
-	const bool unchanged = planet_field_equal(new_field, field) && planet_footprints_equal(new_exclusions, exclusions) && new_face == face && new_pi == patch_i && new_pj == patch_j && new_per_axis == patches_per_axis && new_lattice.resolution == lattice.resolution;
+	const bool unchanged = planet_field_equal(new_field, field) && new_edits_stamp == edits_stamp && planet_footprints_equal(new_exclusions, exclusions) && new_face == face && new_pi == patch_i && new_pj == patch_j && new_per_axis == patches_per_axis && new_lattice.resolution == lattice.resolution;
 	if (unchanged) {
 		return;
 	}
 
 	field = new_field;
+	edits_stamp = new_edits_stamp;
 	exclusions = new_exclusions;
 	lattice = new_lattice;
 	face = new_face;

@@ -34,6 +34,7 @@
 #include "core/variant/typed_array.h"
 #include "core/math/planet_field.h"
 #include "scene/resources/3d/planet_biome_3d.h"
+#include "scene/resources/3d/planet_height_edits_3d.h"
 
 // Resource wrapper around PlanetFieldData. The data itself lives in core/math/planet_field.h so that
 // the Jolt collision shape can use it on the physics thread without a physics backend depending on
@@ -48,8 +49,14 @@ class PlanetField3D : public Resource {
 	// collider actually reads.
 	Ref<PlanetMacroMap3D> macro_map;
 	TypedArray<PlanetBiomeProfile3D> biome_profiles;
+	// Terraforming (planet_height_edits.h). An edit replaces `data.height_edits` and says `height_edits_changed`, not
+	// `changed`: a stroke must not rebuild everything that listens to the field -- each collider patch checks its own
+	// ground's stamp.
+	Ref<PlanetHeightEdits3D> height_edits;
 
 	void _rebuild_macro_map();
+	void _height_edits_reconfigured();
+	void _height_edits_edited(const Array &p_rects);
 	void _rebuild_biomes();
 
 protected:
@@ -75,6 +82,8 @@ public:
 
 	void set_macro_map(const Ref<PlanetMacroMap3D> &p_map);
 	Ref<PlanetMacroMap3D> get_macro_map() const;
+	void set_height_edits(const Ref<PlanetHeightEdits3D> &p_edits);
+	Ref<PlanetHeightEdits3D> get_height_edits() const;
 	void set_biome_profiles(const TypedArray<PlanetBiomeProfile3D> &p_profiles);
 	TypedArray<PlanetBiomeProfile3D> get_biome_profiles() const;
 	void set_macro_height_scale(real_t p_v);
