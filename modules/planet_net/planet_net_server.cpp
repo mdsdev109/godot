@@ -1987,6 +1987,26 @@ Array PlanetNetServer::get_world_changes() const {
 	return out;
 }
 
+int PlanetNetServer::remove_world_changes(const PackedInt64Array &p_ids) {
+	HashSet<uint64_t> ids;
+	for (int i = 0; i < p_ids.size(); ++i) {
+		ids.insert(uint64_t(p_ids[i]));
+	}
+	int removed = 0;
+	for (KeyValue<uint32_t, LocalVector<WorldChange>> &R : journal) {
+		LocalVector<WorldChange> &changes = R.value;
+		for (uint32_t i = 0; i < changes.size();) {
+			if (ids.has(changes[i].id)) {
+				changes.remove_at(i);
+				removed++;
+			} else {
+				i++;
+			}
+		}
+	}
+	return removed;
+}
+
 int PlanetNetServer::get_world_change_count() const {
 	int n = 0;
 	for (const KeyValue<uint32_t, LocalVector<WorldChange>> &R : journal) {
@@ -2642,6 +2662,7 @@ void PlanetNetServer::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("commit_world_change", "point", "data"), &PlanetNetServer::commit_world_change);
 	ClassDB::bind_method(D_METHOD("get_world_changes"), &PlanetNetServer::get_world_changes);
 	ClassDB::bind_method(D_METHOD("get_world_change_count"), &PlanetNetServer::get_world_change_count);
+	ClassDB::bind_method(D_METHOD("remove_world_changes", "ids"), &PlanetNetServer::remove_world_changes);
 
 	BIND_CONSTANT(ENTITY_TYPE_PLAYER);
 	BIND_CONSTANT(HISTORY_TICKS);

@@ -710,6 +710,9 @@ public:
 	// All committed changes, oldest first: [{id, point, data}]. For a server rebuilding its own copy
 	// of the world after load_world().
 	Array get_world_changes() const;
+	// Drops changes from the journal by id, wherever they are: how many went. Their regions are written as they
+	// stand on their next save; clients that had them keep them (a change's meaning is the script's).
+	int remove_world_changes(const PackedInt64Array &p_ids);
 	int get_world_change_count() const;
 	// The input the server applied to the client's player at a recent tick, and whether it arrived in
 	// time or was repeated from the tick before: {tick, move, yaw, arrived, position}, or {} if too old.

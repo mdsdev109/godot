@@ -84,6 +84,10 @@ public:
 	// Adds a stroke's change, once for `p_id`: whether it was new.
 	bool apply(const String &p_id, const PackedInt32Array &p_change);
 	bool has_applied(const String &p_id) const;
+	// The edits as they stand, as changes in apply's format: one a painted level, each grid point's whole paint. Applied
+	// to empty edits (configure, then apply each), they give these edits to the bit -- what is saved and sent instead of
+	// every stroke that made them.
+	Array get_state() const;
 	// h at a direction, metres: what the edits add to the field there.
 	double sample(const Vector3 &p_dir) const;
 	// The view tiles changed since this was last asked, as keys (get_view_tile), and forgets them.

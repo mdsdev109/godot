@@ -133,6 +133,72 @@ bool PlanetHeightEdits3D::has_applied(const String &p_id) const {
 	return applied.has(p_id);
 }
 
+Array PlanetHeightEdits3D::get_state() const {
+	Array out;
+	if (!current) {
+		return out;
+	}
+	const int side = PlanetHeightTile::SIDE;
+	const int64_t tile_cells = PlanetHeightTile::CELLS;
+	for (int level = 0; level < current->levels; ++level) {
+		if ((current->paint_levels & (1u << uint32_t(level))) == 0u) {
+			continue;
+		}
+		const int64_t tiles = int64_t(current->tiles_at(level));
+		PackedInt32Array change;
+		change.push_back(1);
+		change.push_back(level);
+		change.push_back(0);
+		int32_t count = 0;
+		// By key: the same edits give the same state however their tiles were made (a hash map's order is how its keys
+		// went in), so a state can be compared by its hash.
+		LocalVector<uint64_t> keys;
+		for (const KeyValue<uint64_t, PlanetHeightTileRef> &kv : current->tiles) {
+			int l = 0;
+			int face = 0;
+			uint32_t ti = 0;
+			uint32_t tj = 0;
+			PlanetHeightEditsData::unkey(kv.key, l, face, ti, tj);
+			if (l == level && kv.value && kv.value->has_paint) {
+				keys.push_back(kv.key);
+			}
+		}
+		keys.sort();
+		for (const uint64_t key : keys) {
+			int l = 0;
+			int face = 0;
+			uint32_t ti = 0;
+			uint32_t tj = 0;
+			PlanetHeightEditsData::unkey(key, l, face, ti, tj);
+			const PlanetHeightTile &t = **current->tiles.getptr(key);
+			for (int ly = 0; ly < side; ++ly) {
+				for (int lx = 0; lx < side; ++lx) {
+					const int32_t q = t.paint[ly * side + lx];
+					if (q == 0) {
+						continue;
+					}
+					// Each grid point once: from the tile apply counts it in, not its neighbour's copy of a border.
+					const int64_t x = int64_t(ti) * tile_cells + lx;
+					const int64_t y = int64_t(tj) * tile_cells + ly;
+					if (MIN(x / tile_cells, tiles - 1) != int64_t(ti) || MIN(y / tile_cells, tiles - 1) != int64_t(tj)) {
+						continue;
+					}
+					change.push_back(face);
+					change.push_back(int32_t(x));
+					change.push_back(int32_t(y));
+					change.push_back(q);
+					count++;
+				}
+			}
+		}
+		if (count > 0) {
+			change.set(2, count);
+			out.push_back(change);
+		}
+	}
+	return out;
+}
+
 double PlanetHeightEdits3D::sample(const Vector3 &p_dir) const {
 	return current ? current->sample(p_dir.normalized()) : 0.0;
 }
@@ -225,6 +291,7 @@ void PlanetHeightEdits3D::_bind_methods() {
 			&PlanetHeightEdits3D::make_stamp, DEFVAL(-1));
 	ClassDB::bind_method(D_METHOD("apply", "id", "change"), &PlanetHeightEdits3D::apply);
 	ClassDB::bind_method(D_METHOD("has_applied", "id"), &PlanetHeightEdits3D::has_applied);
+	ClassDB::bind_method(D_METHOD("get_state"), &PlanetHeightEdits3D::get_state);
 	ClassDB::bind_method(D_METHOD("sample", "dir"), &PlanetHeightEdits3D::sample);
 	ClassDB::bind_method(D_METHOD("take_changed_view_tiles"), &PlanetHeightEdits3D::take_changed_view_tiles);
 	ClassDB::bind_method(D_METHOD("get_view_tile", "key"), &PlanetHeightEdits3D::get_view_tile);
