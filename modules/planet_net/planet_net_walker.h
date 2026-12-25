@@ -521,6 +521,9 @@ struct Walker {
 	double dive_rise = 0.12; // m/s, let be
 	double dive_room = 2.3; // m of water it takes to dive
 	uint8_t dive_ticks = 18; // of going straight down, as it dives
+	double flow_most = 1.1; // m/s the sea carries anything at, at the most
+	double flow_depth = 5.0; // m down at which it carries a third as fast
+	uint8_t gun_away_ticks = 24; // of swimming on, not aiming, before the gun goes on the back
 	static constexpr double SEA_REACH = 16.0; // m over the sea's rest no wave comes to
 	static constexpr double SWIM_CENTRE = 1.0; // the body's middle over its feet, swimming
 	static constexpr double SWIM_RADIUS = 0.42;
@@ -1016,6 +1019,27 @@ struct Walker {
 		out.column = out.surface - bed;
 		out.on = true;
 		return out;
+	}
+
+	// How the sea carries what is in it at a place, `p_over` m under its top, m/s along the ground: with the waves, so
+	// that a swimmer let be goes about with the water it is drawn in and slowly on with it. Never faster than
+	// flow_most, well under what anyone swims: it can always be swum against.
+	Vector3 flow_at(const Vector3 &p_point, double p_rough, double p_seconds, double p_over = 0.0) const {
+		if (!water.on || !use_terrain || field.is_null() || !field->has_water() || !sea_waves().ready || p_point.length_squared() < 1.0) {
+			return Vector3();
+		}
+		const double sea = field->get_sea_level_radius();
+		const Vector3 dir = p_point.normalized();
+		const double deep = sea - field_radius(dir);
+		if (deep <= 0.0) {
+			return Vector3();
+		}
+		double high[SeaWaves::MOVING];
+		water.heights(p_rough, deep, high);
+		Vector3 v = water.flow(dir * sea, high, p_seconds);
+		// Less down in it, and by the shore, where it would only wash one about.
+		v *= PlanetDetMath::exp(-MAX(p_over, 0.0) / flow_depth) * MIN(deep / 3.0, 1.0);
+		return v / std::sqrt(1.0 + v.length_squared() / (flow_most * flow_most));
 	}
 
 	static Quaternion facing_rotation(const Vector3 &p_forward, const Vector3 &p_up) {
@@ -1613,11 +1637,23 @@ struct Walker {
 		bool spent = false;
 		switch (mode) {
 			case MODE_SWIM:
-				spent = _swim(out, p_state, up, forward, right, wish, mx, my, sprinting, pressed, p_input, wet, p_dt);
-				break;
-			case MODE_DIVE:
-				spent = _dive(out, p_state, up, forward, right, mx, my, sprinting, p_input, p_dt);
-				break;
+			case MODE_DIVE: {
+				// A gun aimed or worked is swum with slowly, as it is walked with.
+				const bool armed = moves().gun(p_state.weapon).is_gun() && p_state.action != ACTION_DEATH;
+				const bool aims = armed && (p_input.buttons & BUTTON_AIM);
+				const double steer = aims ? moves().get(ACTION_AIM).steer : (armed && _gun_move(p_state, p_state.action) ? move_of(p_state).steer : 1.0);
+				const bool fast = sprinting && steer == 1.0;
+				if (mode == MODE_SWIM) {
+					spent = _swim(out, p_state, up, forward, right, wish * steer, mx * steer, my * steer, fast, pressed, p_input, wet, p_dt);
+				} else {
+					spent = _dive(out, p_state, up, forward, right, mx * steer, my * steer, fast, p_input, p_dt);
+				}
+				if (armed && (out.mode == MODE_SWIM || out.mode == MODE_DIVE)) {
+					const Vector3 vh = p_state.velocity - up * p_state.velocity.dot(up);
+					const Ground g{ up, forward, wish, vh, false, moving, p_input.aim, aims };
+					used_intent = _gun_afloat(out, p_state, intent, g);
+				}
+			} break;
 			case MODE_AIR:
 				if ((pressed & BUTTON_JUMP) && p_state.velocity.dot(up) < glide_open_rise && _can_spend(p_state)) {
 					out.mode = MODE_GLIDE;
@@ -1740,7 +1776,8 @@ struct Walker {
 			out.buffer = INTENT_NONE;
 		}
 		// The ground's actions end off the ground; a climb jump is the wall's own (cleared above when it ends).
-		if (out.mode != MODE_GROUND && out.action != ACTION_NONE && out.action != ACTION_DEATH && !(out.mode == MODE_CLIMB && out.action == ACTION_CLIMB_JUMP)) {
+		const bool afloat = (out.mode == MODE_SWIM || out.mode == MODE_DIVE) && (out.action == ACTION_AIM || _gun_move(out, out.action));
+		if (out.mode != MODE_GROUND && out.action != ACTION_NONE && out.action != ACTION_DEATH && !afloat && !(out.mode == MODE_CLIMB && out.action == ACTION_CLIMB_JUMP)) {
 			out.action = ACTION_NONE;
 			out.action_ticks = 0;
 		}
@@ -1824,7 +1861,7 @@ private:
 		const Vector3 wish = dead ? Vector3() : p_wish;
 		double vr = p_in.velocity.dot(p_up);
 		Vector3 vh = p_in.velocity - p_up * vr;
-		Vector3 dv = wish * (p_sprinting ? swim_sprint : swim_speed) - vh;
+		Vector3 dv = wish * (p_sprinting ? swim_sprint : swim_speed) + flow_at(p_in.position, rough, water.now()) - vh;
 		// Fast into the water -- a dive off a cliff at a run -- it brakes harder than it can swim.
 		const double most = MAX(swim_accel, vh.length() * 3.0) * p_dt;
 		if (dv.length_squared() > most * most) {
@@ -1886,6 +1923,74 @@ private:
 		return p_sprinting && !dead ? _spend(r_out, swim_cost) : false;
 	}
 
+	struct Ground;
+
+	// One of the moves of the gun it carries.
+	static bool _gun_move(const WalkerState &p_state, uint8_t p_id) {
+		const Gun &gun = moves().gun(p_state.weapon);
+		return p_id != ACTION_NONE && gun.is_gun() && (p_id == gun.draw || p_id == gun.stow || p_id == gun.fire || p_id == gun.cycle || p_id == gun.reload);
+	}
+
+	// What the hands do with the gun in the water, the swimming done: drawn, aimed, fired, loaded and put away as on the
+	// ground, by the same moves. Swum on with and not aimed, it goes on the back by itself: the arms are wanted.
+	// Whether the press was used up.
+	bool _gun_afloat(WalkerState &r_out, const WalkerState &p_in, uint8_t p_intent, const Ground &p_g) const {
+		const Gun &gun = moves().gun(p_in.weapon);
+		const Move &now = move_of(p_in);
+		const bool at_it = _gun_move(p_in, p_in.action);
+		const bool asks = p_intent == INTENT_LIGHT || p_intent == INTENT_RELOAD || p_intent == INTENT_STOW;
+		uint8_t next = ACTION_NONE;
+		if (asks) {
+			const uint8_t id = at_it && now.committed() ? _cancel_into(now, p_in, p_intent) : _intent_move(p_in, p_intent);
+			if (_gun_move(p_in, id) && _affords(r_out, p_intent, id, 0) && _castable(p_in, id, p_g)) {
+				next = id;
+			}
+		}
+		const bool used = next != ACTION_NONE || (asks && !(at_it && now.committed()));
+		const bool stowed = (p_in.flags & FLAG_STOWED) != 0;
+		uint8_t rest = 0;
+		if (next == ACTION_NONE && !(at_it && now.committed())) {
+			if (p_g.aiming && stowed) {
+				next = gun.draw;
+			} else if (!p_g.aiming && !stowed && p_g.moving) {
+				rest = p_in.action == ACTION_NONE ? uint8_t(MIN(255, p_in.action_ticks + 1)) : 1;
+				if (rest > gun_away_ticks) {
+					next = gun.stow;
+				}
+			}
+		}
+		if (next != ACTION_NONE) {
+			const Move &m = moves().get(next);
+			r_out.action = next;
+			r_out.action_ticks = 0;
+			if (m.shape == SHAPE_SHOT) {
+				(void)_let_fly(r_out, p_in, m, p_g, p_g.forward);
+			}
+			_work_gun(r_out, m);
+		} else if (at_it && now.committed()) {
+			r_out.action = p_in.action;
+			r_out.action_ticks = p_in.action_ticks;
+			_work_gun(r_out, now);
+		} else if (p_g.aiming && !stowed) {
+			r_out.action = ACTION_AIM;
+			r_out.action_ticks = p_in.action == ACTION_AIM ? uint8_t(MIN(255, p_in.action_ticks + 1)) : 1;
+			// Never as steady as standing, nor losing it to a turn of the water.
+			uint32_t settle = p_in.action == ACTION_AIM ? uint32_t(p_in.settle) + 1u : 0u;
+			if (p_in.action == ACTION_AIM && _facing(p_in, p_g.up).dot(p_g.forward) < SETTLE_TURN_COS) {
+				settle /= 2u;
+			}
+			r_out.settle = uint8_t(MIN(settle, uint32_t(MIN(255, 2 * int(gun.settle_ticks)))));
+			r_out.aim = p_in.position + (p_g.aim.length_squared() > 1e-6 ? p_g.aim : p_g.forward * moves().get(gun.fire).range);
+		} else {
+			r_out.action = ACTION_NONE;
+			r_out.action_ticks = rest;
+		}
+		if (p_g.aiming) {
+			r_out.rotation = facing_rotation(p_g.forward, p_g.up);
+		}
+		return used;
+	}
+
 	// One tick under water: along the way the camera looks (the input's aim) by the stick, up by jump, down by
 	// crouch or let go; let be, it hangs there and hardly rises. For its first ticks, down, whatever is asked.
 	bool _dive(WalkerState &r_out, const WalkerState &p_in, const Vector3 &p_up, const Vector3 &p_forward, const Vector3 &p_right, double p_mx, double p_my, bool p_sprinting, const WalkerInput &p_input, double p_dt) const {
@@ -1903,7 +2008,10 @@ private:
 			wish = wish.normalized();
 		}
 		const bool moving = wish.length_squared() > 1e-6;
-		Vector3 dv = (moving ? wish * (p_sprinting ? dive_sprint : dive_speed) : p_up * dive_rise) - p_in.velocity;
+		const double rough = double(r_out.sea) / 1000.0;
+		const Wet was = wet_at(p_in.position, rough, water.now());
+		Vector3 dv = (moving ? wish * (p_sprinting ? dive_sprint : dive_speed) : p_up * dive_rise) +
+				flow_at(p_in.position, rough, water.now(), was.on ? was.over - float_depth : 0.0) - p_in.velocity;
 		const double most = MAX(dive_accel, p_in.velocity.length() * 3.0) * p_dt;
 		if (dv.length_squared() > most * most) {
 			dv = dv.normalized() * most;
@@ -2299,23 +2407,7 @@ private:
 		}
 		Vector3 face = _start_face(p_in, m, p_g);
 		if (m.shape == SHAPE_SHOT) {
-			// The point it is aimed through, as it was aimed (the path is cut at the range, not the point: drawn
-			// back toward the feet along a true line, a point in the sky past the range came off the bent path,
-			// and the shot curved up -- the user, 2026-12-05); with none, straight ahead at the muzzle's height.
-			// The round leaves the gun.
-			Vector3 off = p_g.aim;
-			if (off.length_squared() < 1e-6) {
-				off = face * m.range + p_g.up * muzzle_height;
-			}
-			r_out.aim = p_in.position + off;
-			const Vector3 flat = off - p_g.up * off.dot(p_g.up);
-			if (flat.length_squared() > 1e-6) {
-				face = flat.normalized();
-			}
-			r_out.rounds = r_out.rounds > 0 ? uint8_t(r_out.rounds - 1) : uint8_t(0);
-			r_out.flags &= ~FLAG_CHAMBERED;
-			r_out.shot_settle = p_in.settle; // the server spreads the shot by it
-			r_out.settle = 0;
+			face = _let_fly(r_out, p_in, m, p_g, face);
 		}
 		if (m.shape == SHAPE_AREA) {
 			// Where it lands: the aim, flattened and kept within range; with none, straight ahead.
@@ -2326,6 +2418,59 @@ private:
 			}
 		}
 		return _begin(r_out, p_in, p_id, face, p_g, p_dt) || stamina > 0;
+	}
+
+	// A shot leaves the gun: the way the body faces for it.
+	Vector3 _let_fly(WalkerState &r_out, const WalkerState &p_in, const Move &p_move, const Ground &p_g, const Vector3 &p_face) const {
+		Vector3 face = p_face;
+		// The point it is aimed through, as it was aimed (the path is cut at the range, not the point: drawn
+		// back toward the feet along a true line, a point in the sky past the range came off the bent path,
+		// and the shot curved up -- the user, 2026-12-05); with none, straight ahead at the muzzle's height.
+		// The round leaves the gun.
+		Vector3 off = p_g.aim;
+		if (off.length_squared() < 1e-6) {
+			off = p_face * p_move.range + p_g.up * muzzle_height;
+		}
+		r_out.aim = p_in.position + off;
+		const Vector3 flat = off - p_g.up * off.dot(p_g.up);
+		if (flat.length_squared() > 1e-6) {
+			face = flat.normalized();
+		}
+		r_out.rounds = r_out.rounds > 0 ? uint8_t(r_out.rounds - 1) : uint8_t(0);
+		r_out.flags &= ~FLAG_CHAMBERED;
+		r_out.shot_settle = p_in.settle; // the server spreads the shot by it
+		r_out.settle = 0;
+		return face;
+	}
+
+	// A tick of a move's that has the gun at it, whatever carries the body meanwhile (_run_move's, on the ground).
+	void _work_gun(WalkerState &r_out, const Move &p_move) const {
+		r_out.action_ticks = uint8_t(MIN(255, r_out.action_ticks + 1));
+		_gun_worked(r_out, p_move);
+		if (r_out.action_ticks >= p_move.ticks) {
+			r_out.action = ACTION_NONE;
+			r_out.action_ticks = 0;
+		}
+	}
+
+	void _gun_worked(WalkerState &r_out, const Move &p_move) const {
+		// A gun's: its rounds in at load_at, one chambered at chamber_at.
+		if (p_move.load_at != 0 && r_out.action_ticks == p_move.load_at) {
+			const Gun &gun = moves().gun(r_out.weapon);
+			const uint32_t room = gun.capacity > r_out.rounds ? uint32_t(gun.capacity - r_out.rounds) : 0u;
+			r_out.rounds = uint8_t(r_out.rounds + MIN(room, uint32_t(gun.load)));
+		}
+		if (p_move.chamber_at != 0 && r_out.action_ticks == p_move.chamber_at && r_out.rounds > 0) {
+			r_out.flags |= FLAG_CHAMBERED;
+		}
+		if (p_move.sling_at != 0 && r_out.action_ticks == p_move.sling_at) {
+			const Gun &gun = moves().gun(r_out.weapon);
+			if (r_out.action == gun.draw) {
+				r_out.flags &= ~FLAG_STOWED;
+			} else if (r_out.action == gun.stow) {
+				r_out.flags |= FLAG_STOWED;
+			}
+		}
 	}
 
 	bool _begin(WalkerState &r_out, const WalkerState &p_in, uint8_t p_id, const Vector3 &face, const Ground &p_g, double p_dt) const {
@@ -2374,23 +2519,7 @@ private:
 				break;
 		}
 		_ground(r_out, p_in, p_g.up, velocity, p_dt);
-		// A gun's: its rounds in at load_at, one chambered at chamber_at.
-		if (p_move.load_at != 0 && r_out.action_ticks == p_move.load_at) {
-			const Gun &gun = moves().gun(r_out.weapon);
-			const uint32_t room = gun.capacity > r_out.rounds ? uint32_t(gun.capacity - r_out.rounds) : 0u;
-			r_out.rounds = uint8_t(r_out.rounds + MIN(room, uint32_t(gun.load)));
-		}
-		if (p_move.chamber_at != 0 && r_out.action_ticks == p_move.chamber_at && r_out.rounds > 0) {
-			r_out.flags |= FLAG_CHAMBERED;
-		}
-		if (p_move.sling_at != 0 && r_out.action_ticks == p_move.sling_at) {
-			const Gun &gun = moves().gun(r_out.weapon);
-			if (r_out.action == gun.draw) {
-				r_out.flags &= ~FLAG_STOWED;
-			} else if (r_out.action == gun.stow) {
-				r_out.flags |= FLAG_STOWED;
-			}
-		}
+		_gun_worked(r_out, p_move);
 		if (r_out.mode == MODE_GROUND) {
 			if (p_move.kind == KIND_REACTION) {
 				r_out.rotation = p_in.rotation; // knocked back facing as it was

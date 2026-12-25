@@ -1427,6 +1427,7 @@ void PlanetNetClient::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("set_float_type", "type", "shape"), &PlanetNetClient::set_float_type);
 	ClassDB::bind_method(D_METHOD("get_predicted_sea"), &PlanetNetClient::get_predicted_sea);
 	ClassDB::bind_method(D_METHOD("water_over", "point"), &PlanetNetClient::water_over);
+	ClassDB::bind_method(D_METHOD("water_flow_at", "point"), &PlanetNetClient::water_flow_at);
 	ClassDB::bind_method(D_METHOD("water_drawn_over", "point"), &PlanetNetClient::water_drawn_over);
 	ClassDB::bind_method(D_METHOD("water_column", "point"), &PlanetNetClient::water_column);
 	ClassDB::bind_method(D_METHOD("get_predicted_deck"), &PlanetNetClient::get_predicted_deck);

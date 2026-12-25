@@ -173,8 +173,14 @@ struct FloatBody {
 		double along = vh.dot(ahead);
 		double side = vh.dot(right);
 		if (afloat > 0.0) {
-			along -= along * MIN((0.45 + 0.06 * Math::abs(along)) * p_dt, 1.0) * afloat;
-			side -= side * MIN((p_shape.rolls ? 0.8 : 1.9) * p_dt, 1.0) * afloat;
+			// With the water: taken along as it gathers way, and what is left of the difference rubbed off.
+			const Vector3 flow = p_walker.flow_at(position, p_rough, seconds);
+			const Vector3 gathered = (flow - p_walker.flow_at(position, p_rough, p_walker.water.seconds_at(double(p_walker.water.tick) - 1.0))) * (0.6 * afloat);
+			along += gathered.dot(ahead);
+			side += gathered.dot(right);
+			const double by = along - flow.dot(ahead);
+			along -= by * MIN((0.45 + 0.06 * Math::abs(by)) * p_dt, 1.0) * afloat;
+			side -= (side - flow.dot(right)) * MIN((p_shape.rolls ? 0.8 : 1.9) * p_dt, 1.0) * afloat;
 			const double pull = p_stick.y >= 0.0 ? p_stick.y : p_stick.y * 0.5;
 			along += pull * p_shape.thrust * p_dt * (aground > 0 ? 0.6 : 1.0);
 			const Vector3 surf = down_slope * (p_walker.gravity * 0.12 * afloat * p_dt);

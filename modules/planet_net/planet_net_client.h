@@ -411,6 +411,13 @@ public:
 	// newest predicted tick, and at the moment drawn.
 	double get_predicted_sea() const { return double(predicted.sea) / 1000.0; }
 	double water_over(const Vector3 &p_point) const { return walker.wet_at(p_point, get_predicted_sea(), walker.water.seconds_at(double(predicted_tick))).over; }
+	// How the sea carries what is at a point, m/s (Walker::flow_at): a body swimming is posed by how it goes through the
+	// water, not over the ground.
+	Vector3 water_flow_at(const Vector3 &p_point) const {
+		const double seconds = walker.water.seconds_at(server_time);
+		const PlanetNet::Walker::Wet wet = walker.wet_at(p_point, get_predicted_sea(), seconds);
+		return wet.on ? walker.flow_at(p_point, get_predicted_sea(), seconds, wet.over - walker.float_depth) : Vector3();
+	}
 	double water_drawn_over(const Vector3 &p_point) const { return walker.wet_at(p_point, get_predicted_sea(), sea_drawn >= 0.0 ? sea_drawn : walker.water.seconds_at(server_time)).over; }
 	double water_column(const Vector3 &p_point) const { return walker.wet_at(p_point, get_predicted_sea(), walker.water.seconds_at(double(predicted_tick))).column; }
 	// What the player stands on that floats (0: nothing), its place on it, and whether it is at its oar.

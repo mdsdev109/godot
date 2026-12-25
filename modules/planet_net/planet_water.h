@@ -62,6 +62,7 @@ struct SeaWaves {
 		double a = 0.0; // m
 		double turns = 0.0; // whole turns in ROUND_S
 		double phase = 0.0;
+		double pace = 0.0; // rad/s
 	};
 	bool ready = false;
 	int per_set = 0;
@@ -104,6 +105,7 @@ struct SeaWaves {
 			v.a = w[i * 6 + 2];
 			v.turns = w[i * 6 + 3];
 			v.phase = w[i * 6 + 4];
+			v.pace = v.turns * (2.0 * PlanetDetMath::PI) / ROUND_S;
 			waves[i] = v;
 		}
 		ready = true;
@@ -152,6 +154,21 @@ struct PlanetWater {
 
 	// How far the waves move the water whose place at rest is `rest`, m from the planet's middle (OceanWaves.moved).
 	Vector3 moved(const Vector3 &p_rest, const double p_high[SeaWaves::MOVING], double p_seconds) const {
+		return _summed<false>(p_rest, p_high, p_seconds);
+	}
+
+	// How fast the water at the top goes at a place, along the ground, m/s: forward under a crest, back in a trough.
+	// Asked for where a thing is, not where its water rests, it carries that on a little further each wave than back,
+	// as a sea does.
+	Vector3 flow(const Vector3 &p_at, const double p_high[SeaWaves::MOVING], double p_seconds) const {
+		const Vector3 up = p_at.normalized();
+		const Vector3 v = _summed<true>(p_at, p_high, p_seconds);
+		return v - up * v.dot(up);
+	}
+
+private:
+	template <bool FLOW>
+	Vector3 _summed(const Vector3 &p_rest, const double p_high[SeaWaves::MOVING], double p_seconds) const {
 		_turn_to(p_seconds);
 		const Vector3 up = p_rest.normalized();
 		double share[3] = { _twelfth(up.x), _twelfth(up.y), _twelfth(up.z) };
@@ -168,7 +185,7 @@ struct PlanetWater {
 			const double x = side == 0 ? p_rest.y : (side == 1 ? p_rest.z : p_rest.x);
 			const double y = side == 0 ? p_rest.z : (side == 1 ? p_rest.x : p_rest.y);
 			for (int s = 0; s < SeaWaves::MOVING; ++s) {
-				const Vector3 d = _dealt(s, x, y) * (p_high[s] * share[side]);
+				const Vector3 d = _dealt<FLOW>(s, x, y) * (p_high[s] * share[side]);
 				lift += d.z;
 				across += side == 0 ? Vector3(0.0, d.x, d.y) : (side == 1 ? Vector3(d.y, 0.0, d.x) : Vector3(d.x, d.y, 0.0));
 			}
@@ -177,6 +194,7 @@ struct PlanetWater {
 		return up * (lift * join) + (across - up * across.dot(up)) * (join * sea_waves().chop);
 	}
 
+public:
 	// How high the water stands over its rest straight over `rest`, m: what is there was carried in from beside it
 	// (OceanWaves.height_at).
 	double height_at(const Vector3 &p_rest, const double p_high[SeaWaves::MOVING], double p_seconds) const {
@@ -255,6 +273,8 @@ private:
 	}
 
 	// Set `s` one metre high at a place on its tile (OceanWaves.displacement).
+	// Or how fast it moves (FLOW): each wave's own by its pace, a quarter turn on.
+	template <bool FLOW>
 	Vector3 _laid(int p_s, double p_x, double p_y) const {
 		const SeaWaves &w = sea_waves();
 		double cx[SeaWaves::POWERS], sx[SeaWaves::POWERS], cy[SeaWaves::POWERS], sy[SeaWaves::POWERS];
@@ -275,14 +295,22 @@ private:
 			const double s2 = c0 * s1 + s0 * c1;
 			const double c = c2 * cos_at[i] - s2 * sin_at[i];
 			const double s = c2 * sin_at[i] + s2 * cos_at[i];
-			dx -= v.ux * s * v.a;
-			dy -= v.uy * s * v.a;
-			dz += c * v.a;
+			if constexpr (FLOW) {
+				const double a = v.a * v.pace;
+				dx += v.ux * c * a;
+				dy += v.uy * c * a;
+				dz += s * a;
+			} else {
+				dx -= v.ux * s * v.a;
+				dy -= v.uy * s * v.a;
+				dz += c * v.a;
+			}
 		}
 		return Vector3(dx, dy, dz);
 	}
 
 	// Set `s` at a place on a side of the ball, m, as it is dealt out there (OceanWaves.dealt).
+	template <bool FLOW>
 	Vector3 _dealt(int p_s, double p_x, double p_y) const {
 		const SeaWaves &t = sea_waves();
 		const double tile = t.tile[p_s];
@@ -312,7 +340,7 @@ private:
 				double hx = 0.0;
 				double hy = 0.0;
 				_hash(int64_t(ix) + px[k], int64_t(iy) + py[k], p_s, hx, hy);
-				d += _laid(p_s, p_x + hx * tile, p_y + hy * tile) * (w[k] / one);
+				d += _laid<FLOW>(p_s, p_x + hx * tile, p_y + hy * tile) * (w[k] / one);
 			}
 		}
 		return d;
