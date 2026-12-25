@@ -40,7 +40,16 @@ void PlanetCharacter::step(const Vector2 &p_move, float p_yaw, int p_buttons, do
 	in.buttons = uint16_t(p_buttons);
 	in.abilities = ability_input;
 	in.aim = aim_input;
+	++walker.water.tick;
 	state = walker.step(state, in, p_dt);
+}
+
+double PlanetCharacter::get_wave_height(const Vector3 &p_rest, double p_rough, double p_depth, double p_seconds) {
+	ERR_FAIL_COND_V(!PlanetNet::sea_waves().ready, 0.0);
+	static PlanetNet::PlanetWater water;
+	double high[PlanetNet::SeaWaves::MOVING];
+	water.heights(p_rough, p_depth, high);
+	return water.height_at(p_rest, high, p_seconds);
 }
 
 Dictionary PlanetCharacter::get_gun_info(int p_weapon) {
@@ -207,6 +216,19 @@ void PlanetCharacter::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("is_dead"), &PlanetCharacter::is_dead);
 	ClassDB::bind_method(D_METHOD("get_poise_max"), &PlanetCharacter::get_poise_max);
 	ClassDB::bind_static_method("PlanetCharacter", D_METHOD("get_move_info", "id"), &PlanetCharacter::get_move_info);
+	ClassDB::bind_static_method("PlanetCharacter", D_METHOD("set_ocean_waves", "table"), &PlanetCharacter::set_ocean_waves);
+	ClassDB::bind_static_method("PlanetCharacter", D_METHOD("has_ocean_waves"), &PlanetCharacter::has_ocean_waves);
+	ClassDB::bind_static_method("PlanetCharacter", D_METHOD("get_wave_height", "rest", "rough", "depth", "seconds"), &PlanetCharacter::get_wave_height);
+	ClassDB::bind_method(D_METHOD("set_water", "on"), &PlanetCharacter::set_water);
+	ClassDB::bind_method(D_METHOD("get_water"), &PlanetCharacter::get_water);
+	ClassDB::bind_method(D_METHOD("set_tick", "tick"), &PlanetCharacter::set_tick);
+	ClassDB::bind_method(D_METHOD("get_tick"), &PlanetCharacter::get_tick);
+	ClassDB::bind_method(D_METHOD("set_sky_shift", "offset", "from_tick", "before"), &PlanetCharacter::set_sky_shift);
+	ClassDB::bind_method(D_METHOD("set_sea", "rough"), &PlanetCharacter::set_sea);
+	ClassDB::bind_method(D_METHOD("get_sea"), &PlanetCharacter::get_sea);
+	ClassDB::bind_method(D_METHOD("water_over", "point"), &PlanetCharacter::water_over);
+	ClassDB::bind_method(D_METHOD("water_column", "point"), &PlanetCharacter::water_column);
+	ClassDB::bind_method(D_METHOD("get_float_depth"), &PlanetCharacter::get_float_depth);
 	ClassDB::bind_static_method("PlanetCharacter", D_METHOD("get_gun_info", "weapon"), &PlanetCharacter::get_gun_info);
 	ClassDB::bind_static_method("PlanetCharacter", D_METHOD("get_move_count"), &PlanetCharacter::get_move_count);
 	ClassDB::bind_static_method("PlanetCharacter", D_METHOD("get_move_table_hash"), &PlanetCharacter::get_move_table_hash);

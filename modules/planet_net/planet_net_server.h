@@ -40,6 +40,7 @@
 
 #include "planet_net_link.h"
 #include "planet_net_protocol.h"
+#include "planet_float.h"
 #include "planet_net_walker.h"
 
 #include "core/object/ref_counted.h"
@@ -193,6 +194,18 @@ private:
 		String await_key;
 		// The tick its walker state is from, when it was handed here: stepped on to the present when bound.
 		uint32_t walk_tick = 0;
+		// Something that floats (float_types; planet_float.h), beyond its state: what its next tick needs of the
+		// last, and who is at its oar -- the player, or 0 for one on another server (set_float_stick) -- with the
+		// stick they hold, good until `stick_until`. `shove` is what has been pushed into it since.
+		double spin = 0.0;
+		double level = NAN;
+		uint8_t still = 0;
+		uint64_t helmsman = 0;
+		Vector2 stick;
+		uint32_t stick_until = 0;
+		Vector3 shove;
+		uint32_t mirror_tick = 0; // the tick a mirror's state is from
+		uint8_t deck_gone = 0; // ticks what this walker stood on has not been here
 	};
 
 	static bool has_walker(const Entity &p_entity) { return p_entity.state.type == ENTITY_TYPE_PLAYER || p_entity.npc; }
@@ -244,6 +257,14 @@ private:
 	void _handle(int p_peer, const LocalVector<uint8_t> &p_data);
 	void _acknowledge(Client &r_client, uint32_t p_seq);
 	void _step();
+	// What floats (planet-demo docs/SWIMMING.md): each kind's shape, its tick, and the decks near a walker about to
+	// be stepped (Walker::decks), `p_self` its own entity.
+	HashMap<int, PlanetNet::FloatShape> float_types;
+	static constexpr double FLOAT_AWAKE = 250.0; // m from a player it is moved within
+	void _step_floats(double p_dt);
+	static constexpr uint8_t DECK_WAIT = 30; // ticks a walker waits for a raft handed over apart from it
+	void _shove_floats(double p_dt);
+	void _gather_decks(const PlanetNet::EntityState &p_near, uint64_t p_self);
 	void _interest_regions(const Vector3 &p_centre, HashSet<uint32_t> &r_regions) const;
 	void _send_snapshot(int p_peer, Client &r_client);
 	void _record_history(Entity &r_entity);
@@ -487,6 +508,67 @@ public:
 	// and `entity_died` says so; what follows is the script's.
 	int64_t create_npc(int p_type, const Vector3 &p_position);
 	void set_entity_input(int64_t p_id, const Vector2 &p_move, float p_yaw, int p_buttons, int p_abilities, const Vector3 &p_aim);
+	// The sea (planet-demo docs/SWIMMING.md): whether walkers swim in it -- told to every client on its welcome -- the
+	// sky's time it keeps (SkyShift: the offset from the tick's time, from a tick on, and the one until then), and how
+	// rough it is round an entity, 0 to 1, as the weather has it there: said again now and then.
+	void set_water(bool p_on) { walker.water.on = p_on; }
+	bool get_water() const { return walker.water.on; }
+	void set_sky_shift(double p_offset, double p_from_tick, double p_before) {
+		walker.water.sky_offset = p_offset;
+		walker.water.sky_from = p_from_tick;
+		walker.water.sky_before = p_before;
+	}
+	void set_entity_sea(int64_t p_id, double p_rough) {
+		Entity *e = entities.getptr(uint64_t(p_id));
+		ERR_FAIL_NULL(e);
+		e->walk.sea_to = uint16_t(CLAMP(int(Math::round(p_rough * 1000.0)), 0, 1000));
+		if (!has_walker(*e)) {
+			e->walk.sea = e->walk.sea_to;
+		}
+	}
+	// How much water is over a point now, m (below 0: it is out of it), in a sea `rough`; -1e6 where there is none.
+	double water_over(const Vector3 &p_point, double p_rough) const { return walker.wet_at(p_point, p_rough, walker.water.now()).over; }
+	// How deep it is there, top to bed; 0 where there is none.
+	double water_column(const Vector3 &p_point, double p_rough) const { return walker.wet_at(p_point, p_rough, walker.water.now()).column; }
+	// Entities of this type float (planet_float.h; the shape's keys are FloatShape's): moved by the water from here
+	// on, never predicted. Clients must be given the same.
+	void set_float_type(int p_type, const Dictionary &p_shape) {
+		PlanetNet::FloatShape s;
+		ERR_FAIL_COND(!s.take(p_shape));
+		float_types[p_type] = s;
+	}
+	// Its oar held by a player another server runs, for a moment: said again while it is.
+	void set_float_stick(int64_t p_id, const Vector2 &p_stick);
+	void shove_float(int64_t p_id, const Vector3 &p_velocity) {
+		Entity *e = entities.getptr(uint64_t(p_id));
+		ERR_FAIL_NULL(e);
+		e->shove += p_velocity;
+		e->still = 0;
+	}
+	int get_entity_type(int64_t p_id) const {
+		const Entity *e = entities.getptr(uint64_t(p_id));
+		return e != nullptr ? int(e->state.type) : -1;
+	}
+	Quaternion get_entity_rotation(int64_t p_id) const {
+		const Entity *e = entities.getptr(uint64_t(p_id));
+		return e != nullptr ? e->state.rotation : Quaternion();
+	}
+	// What a player stands on that floats (0: nothing), whether it holds its oar, and everyone aboard one.
+	int64_t get_entity_deck(int64_t p_id) const {
+		const Entity *e = entities.getptr(uint64_t(p_id));
+		return e != nullptr ? int64_t(e->walk.deck) : 0;
+	}
+	bool is_entity_helm(int64_t p_id) const {
+		const Entity *e = entities.getptr(uint64_t(p_id));
+		return e != nullptr && e->walk.deck != 0 && (e->walk.flags & PlanetNet::FLAG_HELM);
+	}
+	Vector2 get_entity_stick(int64_t p_id) const {
+		const Entity *e = entities.getptr(uint64_t(p_id));
+		const Client *c = e != nullptr ? clients.getptr(e->owner_peer) : nullptr;
+		return c != nullptr ? c->last_input.move : Vector2();
+	}
+	PackedInt64Array get_deck_riders(int64_t p_id) const;
+
 	static constexpr int TEAM_PLAYERS = 1;
 	static constexpr int TEAM_ENEMIES = 2;
 	void set_entity_team(int64_t p_id, int p_team) {

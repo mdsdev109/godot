@@ -60,7 +60,7 @@ constexpr int CHANNEL_STATE = 1;
 constexpr int CHANNEL_WORLD = 2;
 constexpr int CHANNEL_COUNT = 3;
 
-constexpr uint16_t PROTOCOL_VERSION = 29; // 29: a gun stowed on the back (FLAG_STOWED; the aim word's 1)
+constexpr uint16_t PROTOCOL_VERSION = 30; // 30: the sea, swimming and decks (WalkerState::sea, deck; the welcome's water)
 
 enum MessageType : uint8_t {
 	MSG_HELLO = 1, // client -> server: u16 version, u8 flags (HelloFlags), u16 n, n bytes of player key
@@ -69,7 +69,7 @@ enum MessageType : uint8_t {
 	//              u32 regions per face edge, f64 walk speed, u64 the move table's hash (a client whose
 	//              table differs leaves: it would mispredict every move), u64 space (0 the planet, else a
 	//              zone: docs/SERVER_MESH.md), u8 terrain under the walker, f64 x3 uniform down (zero:
-	//              toward the planet's centre), u8 carried: 1 if your player was handed here from another
+	//              toward the planet's centre), f64 gravity, u8 whether there is water to swim in, u8 carried: 1 if your player was handed here from another
 	//              zone, then f64 x12 the carry (basis rows, origin) from that zone's frame into this one's
 	MSG_PING, // client -> server: f64 client clock (s)
 	MSG_PONG, // server -> client: f64 client clock echoed, f64 server time (ticks)

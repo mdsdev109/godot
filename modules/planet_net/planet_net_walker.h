@@ -40,6 +40,7 @@
 #include "core/math/planet_det_math.h"
 #include "planet_bend.h"
 #include "planet_net_moves.h"
+#include "planet_water.h"
 #include "core/math/quaternion.h"
 #include "core/math/transform_3d.h"
 #include "core/math/vector2.h"
@@ -60,6 +61,8 @@ enum WalkerMode : uint8_t {
 	MODE_AIR = 1,
 	MODE_CLIMB = 2,
 	MODE_GLIDE = 3, // under the glider: a capped sink, steered
+	MODE_SWIM = 4, // on the water's surface, its feet Walker::float_depth under it, up and down with the waves
+	MODE_DIVE = 5, // under the water: swum wherever the camera looks
 };
 
 enum WalkerFlag : uint8_t {
@@ -81,6 +84,8 @@ enum WalkerFlag : uint8_t {
 	FLAG_CHAMBERED = 32,
 	// The gun slung on the back, the hands free: drawn (ACTION_DRAW_GUN) before it aims or fires.
 	FLAG_STOWED = 64,
+	// Aboard a raft, at its oar: held still there, its stick the raft's (planet-demo docs/SWIMMING.md).
+	FLAG_HELM = 128,
 };
 
 enum WalkerButton : uint16_t {
@@ -96,6 +101,7 @@ enum WalkerButton : uint16_t {
 	BUTTON_AIM = 512, // held, with a gun: aim (ACTION_AIM); a light press then fires
 	BUTTON_RELOAD = 1024, // pressed, with a gun: reload it
 	BUTTON_STOW = 2048, // pressed, with a gun: stow it on the back, or draw it
+	BUTTON_USE = 4096, // pressed, aboard a raft by its oar: take it, or let it go
 };
 
 // What the walker is doing on top of its mode is a move: WalkerAction, in planet_net_moves.h.
@@ -158,6 +164,17 @@ struct WalkerState {
 	// server spreads that shot by.
 	uint8_t settle = 0;
 	uint8_t shot_settle = 0;
+	// How rough the sea is here, in thousandths, going to `sea_to` a step a tick while it swims (at once while it
+	// does not): the server says, from the weather, now and then. In the state, so the waves are the same to both.
+	uint16_t sea = 0;
+	uint16_t sea_to = 0;
+	// Aboard something that floats (Walker::Deck), by its entity: 0, not. Then `berth` and `drift` are its place and
+	// velocity in the deck's own frame, and `reference` is a direction in it: those are what a prediction must
+	// equal. Its position, velocity and rotation, as the world has them, follow from where the deck is, which the
+	// client knows less exactly than the server.
+	uint64_t deck = 0;
+	Vector3 berth;
+	Vector3 drift;
 };
 
 // The walker's state on the wire beyond position and velocity, in one place for the server's writer
@@ -196,10 +213,22 @@ inline void write_walk(W &w, const WalkerState &s) {
 	w.u8(s.rounds);
 	w.u8(s.settle);
 	w.u8(s.shot_settle);
+	w.u16(s.sea);
+	w.u16(s.sea_to);
+	w.u64(s.deck);
+	if (s.deck != 0) {
+		w.f64(double(s.berth.x));
+		w.f64(double(s.berth.y));
+		w.f64(double(s.berth.z));
+		w.f64(double(s.drift.x));
+		w.f64(double(s.drift.y));
+		w.f64(double(s.drift.z));
+	}
 }
 
+// `p_sea` false: written before there was a sea to swim in (a store's, from an older build).
 template <typename R>
-inline void read_walk(R &r, WalkerState &s) {
+inline void read_walk(R &r, WalkerState &s, bool p_sea = true) {
 	s.reference.x = r.f64();
 	s.reference.y = r.f64();
 	s.reference.z = r.f64();
@@ -231,6 +260,20 @@ inline void read_walk(R &r, WalkerState &s) {
 	s.rounds = r.u8();
 	s.settle = r.u8();
 	s.shot_settle = r.u8();
+	if (!p_sea) {
+		return;
+	}
+	s.sea = r.u16();
+	s.sea_to = r.u16();
+	s.deck = r.u64();
+	if (s.deck != 0) {
+		s.berth.x = r.f64();
+		s.berth.y = r.f64();
+		s.berth.z = r.f64();
+		s.drift.x = r.f64();
+		s.drift.y = r.f64();
+		s.drift.z = r.f64();
+	}
 }
 
 // An aim word (Walker::aim_word) for scripts: {pitch (radians; NAN, not aiming), glint 0..1}.
@@ -261,16 +304,23 @@ inline Dictionary combat_of(const WalkerState &p_state) {
 	d["chambered"] = (p_state.flags & FLAG_CHAMBERED) != 0;
 	d["settle"] = int(p_state.settle);
 	d["stowed"] = (p_state.flags & FLAG_STOWED) != 0;
+	d["deck"] = int64_t(p_state.deck);
+	d["helm"] = (p_state.flags & FLAG_HELM) != 0;
+	d["sea"] = double(p_state.sea) / 1000.0;
 	return d;
 }
 
 // Whether two walker states are the same to the bit: everything a step reads. What a prediction must
 // equal (planet_net_client.cpp).
+// Aboard, in the deck's frame.
 inline bool same_walk(const WalkerState &a, const WalkerState &b) {
-	return a.position == b.position && a.velocity == b.velocity && a.reference == b.reference &&
+	if (a.deck != b.deck || (a.deck != 0 ? (a.berth != b.berth || a.drift != b.drift) : (a.position != b.position || a.velocity != b.velocity || a.aim != b.aim))) {
+		return false;
+	}
+	return a.reference == b.reference && a.sea == b.sea && a.sea_to == b.sea_to &&
 			a.mode == b.mode && a.normal == b.normal && a.flags == b.flags && a.dash == b.dash &&
 			a.stamina == b.stamina && a.rest == b.rest && a.action == b.action && a.action_ticks == b.action_ticks &&
-			a.aim == b.aim && a.buffer == b.buffer && a.buffer_ticks == b.buffer_ticks && a.poise == b.poise &&
+			a.buffer == b.buffer && a.buffer_ticks == b.buffer_ticks && a.poise == b.poise &&
 			a.poise_rest == b.poise_rest && a.focus == b.focus && a.ability_latch == b.ability_latch &&
 			a.weapon == b.weapon && a.rounds == b.rounds && a.settle == b.settle && a.shot_settle == b.shot_settle &&
 			std::memcmp(a.loadout, b.loadout, sizeof(a.loadout)) == 0 && std::memcmp(a.cooldown, b.cooldown, sizeof(a.cooldown)) == 0;
@@ -282,12 +332,20 @@ inline bool same_walk(const WalkerState &a, const WalkerState &b) {
 constexpr uint16_t POSE_CROUCH = 1u << 12;
 // A DM in flight (FLAG_NOCLIP): drawn as one, and nobody's body to bump into.
 constexpr uint16_t POSE_NOCLIP = 1u << 15;
+// Aboard something that floats: with the mode, which needs only three of its four bits.
+constexpr uint16_t POSE_ABOARD = 1u << 3;
 constexpr int POSE_AWARE_SHIFT = 13;
 // A walker carried from one zone's frame into the next's by a rigid transform (planet-demo
 // docs/SYSTEM_WORLD.md, "Zone moves"): its place and its aimed point moved, every direction it keeps turned.
 inline WalkerState carry_state(const WalkerState &p_state, const Transform3D &p_carry) {
 	const Basis turn = p_carry.basis.orthonormalized();
 	WalkerState s = p_state;
+	if (s.deck != 0) {
+		// What it stood on stays in the zone it left.
+		s.reference = Vector3(); // a fresh one (transport)
+		s.deck = 0;
+		s.flags &= ~FLAG_HELM;
+	}
 	s.position = p_carry.xform(s.position);
 	s.velocity = turn.xform(s.velocity);
 	s.rotation = (turn.get_quaternion() * s.rotation).normalized();
@@ -308,12 +366,13 @@ inline WalkerInput carry_input(const WalkerInput &p_input, const Basis &p_turn) 
 }
 
 inline uint16_t pose_of(const WalkerState &p_state) {
-	return uint16_t((p_state.mode & 15u) | (uint16_t(p_state.action) << 4) | ((p_state.flags & FLAG_CROUCH) ? POSE_CROUCH : 0u) |
+	return uint16_t((p_state.mode & 7u) | (p_state.deck != 0 ? POSE_ABOARD : 0u) | (uint16_t(p_state.action) << 4) | ((p_state.flags & FLAG_CROUCH) ? POSE_CROUCH : 0u) |
 			((p_state.flags & FLAG_NOCLIP) ? POSE_NOCLIP : 0u));
 }
 inline uint8_t pose_action(uint16_t p_pose) { return uint8_t((p_pose >> 4) & 0xFFu); }
 
-// planet-demo docs/CHARACTER.md. Four modes: on the ground, in the air, climbing, gliding.
+// planet-demo docs/CHARACTER.md. Six modes: on the ground, in the air, climbing, gliding, and (docs/SWIMMING.md)
+// swimming and under water.
 //
 // The walker knows the world only through ray casts: the first surface met going from one point to
 // another. Rays work against every kind of ground -- convex colliders, trimeshes (which have no inside),
@@ -438,6 +497,61 @@ struct Walker {
 	static constexpr double TRUNK_RADIUS = 0.27;
 	static constexpr double LOW_ZONES = 0.6;
 
+	// The sea (planet_water.h; planet-demo docs/SWIMMING.md). Heights are the feet's: the body floats with them
+	// float_depth under the surface, wades until the water is swim_enter over them, and stands again where it is
+	// less than swim_leave deep -- apart, so a ripple does not have it in and out of the water.
+	PlanetWater water;
+	double float_depth = 1.32;
+	double swim_enter = 1.45;
+	double swim_leave = 1.1;
+	double wade_from = 0.35; // water over the feet from which wading slows, to wade_slowest at swim_enter
+	double wade_slowest = 0.45;
+	double swim_speed = 2.8;
+	double swim_sprint = 4.4;
+	double swim_accel = 7.0;
+	uint16_t swim_cost = 3; // a tick, swimming fast
+	// The surface's spring: how hard the water bears a body toward where it floats, and how it damps it there.
+	double swim_buoyancy = 14.0; // 1/s^2
+	double swim_damping = 7.5; // 1/s
+	double swim_lift_most = 32.0; // m/s^2: a fall from high goes deep
+	double swim_rise_most = 4.0; // m/s, up, faster than the water
+	double dive_speed = 3.4;
+	double dive_sprint = 5.2;
+	double dive_accel = 9.0;
+	double dive_rise = 0.12; // m/s, let be
+	double dive_room = 2.3; // m of water it takes to dive
+	uint8_t dive_ticks = 18; // of going straight down, as it dives
+	static constexpr double SEA_REACH = 16.0; // m over the sea's rest no wave comes to
+	static constexpr double SWIM_CENTRE = 1.0; // the body's middle over its feet, swimming
+	static constexpr double SWIM_RADIUS = 0.42;
+
+	// What floats and can be stood on (planet_float.h), near this walker: set before each step, as body_feet is. A
+	// flat deck, `half_x` by `half_z` about the frame's origin, -z the way it goes.
+	struct Deck {
+		uint64_t id = 0;
+		Transform3D xf; // the deck's frame, in the world's
+		Vector3 velocity; // m/s
+		double half_x = 1.0;
+		double half_z = 1.0;
+		bool taken = false; // someone else is at its oar
+	};
+	LocalVector<Deck> decks;
+	const Deck *deck_of(uint64_t p_id) const {
+		for (uint32_t i = 0; i < decks.size(); ++i) {
+			if (decks[i].id == p_id) {
+				return &decks[i];
+			}
+		}
+		return nullptr;
+	}
+	// This walker is a deck's own (_aboard): the floor under it a box, one deep, its top's middle the origin.
+	bool on_box = false;
+	double box_x = 0.0;
+	double box_z = 0.0;
+	static constexpr double HELM_REACH = 1.8; // m from the oar it is taken from
+	static constexpr double BOARD_FROM_WATER = 2.0; // m over the feet a deck is climbed onto, swimming
+	static constexpr double BOARD_FROM_LAND = 1.1; // and wading or on a shore
+
 	// Down.
 	Vector3 gravity_centre;
 	Vector3 uniform_down; // zero: toward gravity_centre
@@ -530,6 +644,9 @@ struct Walker {
 
 	// The analytic solid: ground below f not dug out, or any shell.
 	bool inside(const Vector3 &p_point) const {
+		if (on_box && p_point.y <= 0.0 && p_point.y >= -1.0 && Math::abs(p_point.x) <= box_x && Math::abs(p_point.z) <= box_z) {
+			return true;
+		}
 		for (uint32_t i = 0; i < shell_centres.size(); ++i) {
 			const double d2 = (p_point - shell_centres[i]).length_squared();
 			if (d2 <= shell_outer[i] * shell_outer[i] && d2 >= shell_inner[i] * shell_inner[i]) {
@@ -548,7 +665,7 @@ struct Walker {
 	}
 
 	bool has_analytic() const {
-		return use_terrain || !shell_centres.is_empty();
+		return use_terrain || on_box || !shell_centres.is_empty();
 	}
 
 	// The analytic solid's surface between a point outside it and one inside, to a fraction of a
@@ -846,7 +963,58 @@ struct Walker {
 		out.normal = Vector3();
 		out.flags = p_state.flags & (FLAG_NO_CLIMB | FLAG_NOCLIP); // what the walker is, not what it was doing
 		out.dash = 0;
-		out.reference = transport(p_state.reference, up_at(on));
+		if (out.deck != 0) {
+			out.deck = 0;
+			out.reference = Vector3();
+			return _floated(out, p_state);
+		}
+		return _floated(out, p_state);
+	}
+
+	// The rest of place(): over water too deep to stand in, at its surface and swimming, not on its bed.
+	WalkerState _floated(const WalkerState &p_placed, const WalkerState &p_was) const {
+		WalkerState out = p_placed;
+		out.reference = transport(p_was.deck != 0 ? Vector3() : p_was.reference, up_at(out.position));
+		out.sea = out.sea_to;
+		const Wet wet = (out.flags & FLAG_NOCLIP) ? Wet() : wet_at(out.position, double(out.sea) / 1000.0, water.now());
+		if (wet.on && wet.over > swim_enter) {
+			out.position = out.position.normalized() * (wet.surface - float_depth);
+			out.mode = MODE_SWIM;
+		}
+		return out;
+	}
+
+	// The water at a place: `over` how much of it is above the point (below 0: the point is out of it), `surface` how
+	// far its top is from the planet's middle, `column` how deep it is, top to bed.
+	struct Wet {
+		bool on = false;
+		double over = -1.0e6;
+		double surface = 0.0;
+		double column = 0.0;
+	};
+
+	// Only the sea's: where the ground is under its level. A cave under the bed is dry.
+	Wet wet_at(const Vector3 &p_point, double p_rough, double p_seconds) const {
+		Wet out;
+		if (!water.on || !use_terrain || field.is_null() || !field->has_water() || !sea_waves().ready) {
+			return out;
+		}
+		const double r = p_point.length();
+		const double sea = field->get_sea_level_radius();
+		if (r > sea + SEA_REACH || r < 1.0) {
+			return out;
+		}
+		const Vector3 dir = p_point / r;
+		const double bed = field_radius(dir);
+		if (bed >= sea || r < bed - 1.5) {
+			return out;
+		}
+		double high[SeaWaves::MOVING];
+		water.heights(p_rough, sea - bed, high);
+		out.surface = sea + water.height_at(dir * sea, high, p_seconds);
+		out.over = out.surface - r;
+		out.column = out.surface - bed;
+		out.on = true;
 		return out;
 	}
 
@@ -1328,7 +1496,19 @@ struct Walker {
 		return best;
 	}
 
+	~Walker() {
+		if (deck_walker != nullptr) {
+			memdelete(deck_walker);
+		}
+	}
+	Walker() {}
+	Walker(const Walker &) = delete;
+	Walker &operator=(const Walker &) = delete;
+
 	WalkerState step(const WalkerState &p_state, const WalkerInput &p_input, double p_dt) const {
+		if (p_state.deck != 0) {
+			return _aboard(p_state, p_input, p_dt);
+		}
 		const Vector3 up = up_at(p_state.position);
 		const Vector3 north = transport(p_state.reference, up);
 		const Vector3 east = north.cross(up);
@@ -1378,9 +1558,30 @@ struct Walker {
 		if (sprinting || (pressed & BUTTON_JUMP)) {
 			crouched = false;
 		}
-		const double run_speed = sprinting ? sprint_speed : (crouched ? crouch_speed : speed);
-
+		// The water here. In it to the chest and more, it swims; to the shins, it wades.
 		WalkerState out = p_state;
+		uint8_t mode = p_state.mode;
+		const bool swam = mode == MODE_SWIM || mode == MODE_DIVE;
+		if (out.sea != out.sea_to) {
+			// A step a tick while the waves bear it (0 to 1 in half a minute); at once while they do not.
+			out.sea = !swam ? out.sea_to : uint16_t(out.sea < out.sea_to ? out.sea + 1 : out.sea - 1);
+		}
+		const Wet wet = wet_at(p_state.position, double(out.sea) / 1000.0, water.now());
+		if (wet.on) {
+			if (mode == MODE_GROUND && wet.over > swim_enter) {
+				mode = MODE_SWIM;
+			} else if ((mode == MODE_AIR || mode == MODE_GLIDE) && wet.over > 0.5 && wet.column > swim_enter) {
+				mode = MODE_SWIM;
+			}
+		} else if (swam) {
+			mode = MODE_AIR;
+		}
+		double run_speed = sprinting ? sprint_speed : (crouched ? crouch_speed : speed);
+		if (wet.on && wet.over > wade_from) {
+			run_speed *= 1.0 - (1.0 - wade_slowest) * MIN((wet.over - wade_from) / (swim_enter - wade_from), 1.0);
+		}
+
+		out.mode = mode;
 		out.latch = p_input.buttons;
 		// Poise refills after a rest without hits; focus all the time; cooldowns run down.
 		if (out.poise_rest > 0) {
@@ -1410,7 +1611,13 @@ struct Walker {
 			out.action_ticks = 0;
 		}
 		bool spent = false;
-		switch (p_state.mode) {
+		switch (mode) {
+			case MODE_SWIM:
+				spent = _swim(out, p_state, up, forward, right, wish, mx, my, sprinting, pressed, p_input, wet, p_dt);
+				break;
+			case MODE_DIVE:
+				spent = _dive(out, p_state, up, forward, right, mx, my, sprinting, p_input, p_dt);
+				break;
 			case MODE_AIR:
 				if ((pressed & BUTTON_JUMP) && p_state.velocity.dot(up) < glide_open_rise && _can_spend(p_state)) {
 					out.mode = MODE_GLIDE;
@@ -1432,6 +1639,15 @@ struct Walker {
 				break;
 			case MODE_CLIMB:
 				spent = _climb(out, p_state, forward, right, mx, my, pressed, p_dt);
+				if (out.mode == MODE_CLIMB && wet.on && my < 0.0 && wet.over > swim_enter) {
+					// Climbed down into the sea: off the face, afloat.
+					out.position = out.position + out.normal * 0.45 - up * 0.4;
+					out.mode = MODE_SWIM;
+					out.normal = Vector3();
+					out.action = ACTION_NONE;
+					out.action_ticks = 0;
+					out.dash = 0;
+				}
 				break;
 			default: {
 				const Vector3 vh = p_state.velocity - up * p_state.velocity.dot(up);
@@ -1513,6 +1729,9 @@ struct Walker {
 				}
 			} break;
 		}
+		if (!decks.is_empty() && out.action != ACTION_DEATH) {
+			_meet_decks(out, p_state, up, wish);
+		}
 		// A buffered press is used up by the move it started, or waits out its ticks.
 		if (used_intent) {
 			out.buffer = INTENT_NONE;
@@ -1533,17 +1752,360 @@ struct Walker {
 		const bool keeps_crouch = out.action == ACTION_NONE || out.action == ACTION_AIM ||
 				(held.is_gun() && (out.action == held.fire || out.action == held.cycle || out.action == held.reload ||
 						out.action == held.draw || out.action == held.stow));
-		if (crouched && out.mode == MODE_GROUND && keeps_crouch) {
+		if (crouched && out.mode == MODE_GROUND && !swam && keeps_crouch) {
 			out.flags |= FLAG_CROUCH;
 		} else {
 			out.flags &= ~FLAG_CROUCH;
 		}
-		out.reference = transport(north, up_at(out.position));
+		if (out.deck == 0) {
+			out.reference = transport(north, up_at(out.position));
+		}
 		return out;
 	}
 
 
 private:
+	// ---------------------------------------------------------------- the water (planet-demo docs/SWIMMING.md)
+
+	// A body in the water moved by `r_v` for a tick, its middle `p_lift` over its feet: stopped by what it meets and
+	// slid along it, r_v with it. Whether anything was met, and its face.
+	Vector3 _swum(const Vector3 &p_feet, const Vector3 &p_up, double p_lift, Vector3 &r_v, double p_dt, bool &r_met, Vector3 &r_face) const {
+		r_met = false;
+		Vector3 c = p_feet + p_up * p_lift;
+		if (inside(c)) {
+			Vector3 top;
+			if (cast(c + p_up * 40.0, c, top)) {
+				c = top + p_up * SWIM_RADIUS;
+			}
+		}
+		for (int k = 0; k < 3; ++k) {
+			const Vector3 d = r_v * p_dt;
+			const double len = d.length();
+			if (len < 1e-9) {
+				break;
+			}
+			const Vector3 dir = d / len;
+			Vector3 hit;
+			Vector3 n;
+			if (!cast(c, c + d + dir * SWIM_RADIUS, hit, &n)) {
+				c += d;
+				break;
+			}
+			if (n.length_squared() < 0.5) {
+				n = surface_normal(hit, -dir);
+			}
+			r_met = true;
+			r_face = n;
+			if (k == 2) {
+				r_v = Vector3();
+				break;
+			}
+			// What goes into the face taken off, and a little out of it, so the next way along it is clear.
+			r_v -= n * (MIN(r_v.dot(n), 0.0) * 1.02);
+		}
+		return c - p_up * p_lift;
+	}
+
+	// One tick on the surface. Held up by the water as by a spring, its velocity the water's when it is still: it
+	// goes up and down with the waves, and a fall takes it under before it comes back up.
+	bool _swim(WalkerState &r_out, const WalkerState &p_in, const Vector3 &p_up, const Vector3 &p_forward, const Vector3 &p_right, const Vector3 &p_wish, double p_mx, double p_my, bool p_sprinting, uint16_t p_pressed, const WalkerInput &p_input, const Wet &p_wet, double p_dt) const {
+		const bool dead = p_in.action == ACTION_DEATH;
+		r_out.mode = MODE_SWIM;
+		r_out.normal = Vector3();
+		r_out.flags &= ~FLAG_NO_GRAB;
+		if (!dead && (p_pressed & (BUTTON_CROUCH | BUTTON_DROP | BUTTON_DODGE)) && p_wet.column > dive_room) {
+			r_out.dash = dive_ticks;
+			WalkerState from = p_in;
+			from.dash = dive_ticks;
+			return _dive(r_out, from, p_up, p_forward, p_right, p_mx, p_my, p_sprinting, p_input, p_dt);
+		}
+		r_out.dash = 0;
+		const double rough = double(r_out.sea) / 1000.0;
+		const Vector3 wish = dead ? Vector3() : p_wish;
+		double vr = p_in.velocity.dot(p_up);
+		Vector3 vh = p_in.velocity - p_up * vr;
+		Vector3 dv = wish * (p_sprinting ? swim_sprint : swim_speed) - vh;
+		// Fast into the water -- a dive off a cliff at a run -- it brakes harder than it can swim.
+		const double most = MAX(swim_accel, vh.length() * 3.0) * p_dt;
+		if (dv.length_squared() > most * most) {
+			dv = dv.normalized() * most;
+		}
+		vh += dv;
+		if (!body_feet.is_empty()) {
+			vh = _round_bodies(p_in.position, p_up, vh, p_dt);
+		}
+		// The water where it is going, now, and where it is, a tick ago: how fast it bears it up.
+		const double r = p_in.position.length();
+		const Vector3 ahead = p_in.position + vh * p_dt;
+		const Wet here = wet_at(ahead, rough, water.now());
+		const Wet before = wet_at(p_in.position, rough, water.seconds_at(double(water.tick) - 1.0));
+		const double surface = here.on ? here.surface : p_wet.surface;
+		const double carried = here.on && before.on ? CLAMP((here.surface - before.surface) / p_dt, -14.0, 10.0) : 0.0;
+		const double low = (surface - float_depth) - r; // how far under where it floats it is
+		if (low < -float_depth - 0.4) {
+			// Out of the water altogether: off the top of a wave.
+			r_out.mode = MODE_AIR;
+			r_out.velocity = vh + p_up * vr;
+			return false;
+		}
+		// A storm's waves go up and down faster than anything falls; it is kept to them harder than its weight would.
+		vr += CLAMP(swim_buoyancy * low + swim_damping * (carried - vr), -gravity * 2.5, carried > 2.0 ? swim_lift_most * 2.0 : swim_lift_most) * p_dt;
+		vr = MIN(vr, MAX(carried, 0.0) + swim_rise_most);
+		Vector3 v = vh + p_up * vr;
+		bool met = false;
+		Vector3 face;
+		Vector3 feet = _swum(p_in.position, p_up, SWIM_CENTRE, v, p_dt, met, face);
+		const bool moving = wish.length_squared() > 1e-6;
+		if (moving) {
+			r_out.rotation = facing_rotation(_turn_toward(_facing(p_in, p_up), wish.normalized(), p_up, 14.0), p_up);
+		}
+		if (met && moving && !(p_in.flags & (FLAG_EXHAUSTED | FLAG_NO_CLIMB)) && Math::abs(face.dot(p_up)) < COS_WALK && wish.dot(face) < -0.4) {
+			// A wall, swum into: held, and climbed out of the water by.
+			if (_grab(r_out, feet + p_up * 0.55, p_up, wish.normalized())) {
+				return false;
+			}
+			r_out.mode = MODE_SWIM;
+		}
+		// The bed: stood on where it is shallow enough, kept off otherwise.
+		Vector3 bed;
+		if (cast(feet + p_up * 1.2, feet - p_up * 0.12, bed)) {
+			const double bed_r = bed.length();
+			if (surface - bed_r < swim_leave && surface_normal(bed, p_up).dot(p_up) >= COS_WALK) {
+				r_out.mode = MODE_GROUND;
+				r_out.position = bed;
+				r_out.velocity = v - p_up * v.dot(p_up);
+				return false;
+			}
+			if ((bed - feet).dot(p_up) > 0.0) {
+				feet = bed;
+				v -= p_up * MIN(v.dot(p_up), 0.0);
+			}
+		}
+		r_out.position = feet;
+		r_out.velocity = v;
+		return p_sprinting && !dead ? _spend(r_out, swim_cost) : false;
+	}
+
+	// One tick under water: along the way the camera looks (the input's aim) by the stick, up by jump, down by
+	// crouch or let go; let be, it hangs there and hardly rises. For its first ticks, down, whatever is asked.
+	bool _dive(WalkerState &r_out, const WalkerState &p_in, const Vector3 &p_up, const Vector3 &p_forward, const Vector3 &p_right, double p_mx, double p_my, bool p_sprinting, const WalkerInput &p_input, double p_dt) const {
+		const bool dead = p_in.action == ACTION_DEATH;
+		r_out.mode = MODE_DIVE;
+		r_out.normal = Vector3();
+		const Vector3 look = p_input.aim.length_squared() > 0.25 ? p_input.aim.normalized() : p_forward;
+		Vector3 wish = dead ? Vector3() : look * p_my + p_right * p_mx + p_up * (((p_input.buttons & BUTTON_JUMP) ? 1.0 : 0.0) - ((p_input.buttons & (BUTTON_CROUCH | BUTTON_DROP)) ? 1.0 : 0.0));
+		if (p_in.dash > 0) {
+			r_out.dash = uint8_t(p_in.dash - 1);
+			const Vector3 level = p_forward * p_my + p_right * p_mx;
+			wish = (level * 0.6 - p_up).normalized();
+		}
+		if (wish.length_squared() > 1.0) {
+			wish = wish.normalized();
+		}
+		const bool moving = wish.length_squared() > 1e-6;
+		Vector3 dv = (moving ? wish * (p_sprinting ? dive_sprint : dive_speed) : p_up * dive_rise) - p_in.velocity;
+		const double most = MAX(dive_accel, p_in.velocity.length() * 3.0) * p_dt;
+		if (dv.length_squared() > most * most) {
+			dv = dv.normalized() * most;
+		}
+		Vector3 v = p_in.velocity + dv;
+		bool met = false;
+		Vector3 face;
+		Vector3 feet = _swum(p_in.position, p_up, SWIM_CENTRE, v, p_dt, met, face);
+		// Kept off the bed.
+		const Vector3 middle = feet + p_up * SWIM_CENTRE;
+		Vector3 bed;
+		if (cast(middle, middle - p_up * SWIM_RADIUS, bed)) {
+			feet += p_up * (SWIM_RADIUS - (middle - bed).dot(p_up));
+			v -= p_up * MIN(v.dot(p_up), 0.0);
+		}
+		const Vector3 level = wish - p_up * wish.dot(p_up);
+		if (level.length_squared() > 0.01) {
+			r_out.rotation = facing_rotation(_turn_toward(_facing(p_in, p_up), level.normalized(), p_up, 14.0), p_up);
+		}
+		r_out.position = feet;
+		r_out.velocity = v;
+		// Up again: it floats from where it would float.
+		const Wet wet = wet_at(feet, double(r_out.sea) / 1000.0, water.now());
+		if (!wet.on) {
+			r_out.mode = MODE_AIR;
+		} else if (r_out.dash == 0 && wet.over <= float_depth) {
+			r_out.mode = MODE_SWIM;
+		}
+		return p_sprinting && !dead ? _spend(r_out, swim_cost) : false;
+	}
+
+	// ---------------------------------------------------------------- decks
+
+	// A walker of a deck's own, for whoever is aboard one: its floor the deck, its down the deck's.
+	mutable Walker *deck_walker = nullptr;
+
+	// Off the deck, into the world's frame, with the deck's velocity.
+	static void _leave_deck(WalkerState &r_out, const Deck &p_deck) {
+		r_out.position = p_deck.xf.xform(r_out.berth);
+		r_out.velocity = p_deck.xf.basis.xform(r_out.drift) + p_deck.velocity;
+		r_out.reference = p_deck.xf.basis.xform(r_out.reference);
+		r_out.deck = 0;
+		r_out.berth = Vector3();
+		r_out.drift = Vector3();
+		r_out.flags &= ~FLAG_HELM;
+	}
+
+	// Onto it, at a place in its frame.
+	void _board(WalkerState &r_out, const Deck &p_deck, const Vector3 &p_berth, const Vector3 &p_drift) const {
+		r_out.deck = p_deck.id;
+		r_out.berth = p_berth;
+		r_out.drift = p_drift;
+		r_out.mode = MODE_GROUND;
+		r_out.normal = Vector3();
+		r_out.dash = 0;
+		r_out.flags &= ~FLAG_NO_GRAB;
+		// Its own north, so that the two ends' yaws mean the same whatever each has the deck turned to.
+		r_out.reference = Vector3(0, 0, -1);
+		r_out.position = p_deck.xf.xform(p_berth);
+		r_out.velocity = p_deck.velocity;
+	}
+
+	// A tick aboard: the walker's own step, in the deck's frame.
+	WalkerState _aboard(const WalkerState &p_state, const WalkerInput &p_input, double p_dt) const {
+		const Deck *deck = deck_of(p_state.deck);
+		if (deck == nullptr) {
+			return p_state; // not here yet: held as it is (the server lets it go when it is gone)
+		}
+		if (deck_walker == nullptr) {
+			deck_walker = memnew(Walker);
+		}
+		Walker &w = *deck_walker;
+		w.use_terrain = false;
+		w.on_box = true;
+		w.box_x = deck->half_x;
+		w.box_z = deck->half_z;
+		w.uniform_down = Vector3(0, -1, 0);
+		w.speed = speed;
+		w.sprint_speed = sprint_speed;
+		w.crouch_speed = crouch_speed;
+		w.gravity = gravity;
+		w.jump_speed = jump_speed;
+		w.can_climb = false;
+		w.stamina_max = stamina_max;
+		w.buffer_ticks = buffer_ticks;
+		w.body_feet.clear();
+		w.body_radii.clear();
+		const Transform3D into = deck->xf.affine_inverse(); // a rotation and a place: exact enough for bodies and aims
+		for (uint32_t i = 0; i < body_feet.size(); ++i) {
+			w.body_feet.push_back(into.xform(body_feet[i]));
+			w.body_radii.push_back(body_radii[i]);
+		}
+		WalkerInput in = p_input;
+		in.aim = into.basis.xform(in.aim);
+		WalkerState s = p_state;
+		s.deck = 0;
+		s.position = p_state.berth;
+		s.velocity = p_state.drift;
+		s.rotation = into.basis.get_rotation_quaternion() * p_state.rotation;
+		s.aim = into.xform(p_state.aim);
+		s.sea = s.sea_to;
+		const Vector3 oar(0.0, 0.0, deck->half_z - 0.45);
+		const uint16_t pressed = p_input.buttons & ~p_state.latch;
+		WalkerState out;
+		if (s.flags & FLAG_HELM) {
+			// At the oar: still, facing the way it goes, until it lets go or is struck.
+			const Vector3 step = oar - s.position;
+			const double reach = 2.5 * p_dt;
+			WalkerInput still;
+			still.buttons = p_input.buttons & ~uint16_t(BUTTON_JUMP | BUTTON_DODGE | BUTTON_LIGHT | BUTTON_HEAVY | BUTTON_BLOCK | BUTTON_AIM | BUTTON_CROUCH);
+			out = w.step(s, still, p_dt);
+			out.latch = p_input.buttons;
+			out.position = step.length() <= reach ? oar : s.position + step.normalized() * reach;
+			out.velocity = Vector3();
+			out.rotation = Quaternion();
+			if ((pressed & (BUTTON_USE | BUTTON_JUMP | BUTTON_DODGE | BUTTON_DROP)) || out.action != ACTION_NONE || deck->taken) {
+				out.flags &= ~FLAG_HELM;
+			}
+		} else {
+			out = w.step(s, in, p_dt);
+			if ((pressed & BUTTON_USE) && out.mode == MODE_GROUND && out.action == ACTION_NONE && !deck->taken && s.position.distance_to(oar) < HELM_REACH) {
+				out.flags |= FLAG_HELM;
+			}
+		}
+		out.deck = p_state.deck;
+		out.berth = out.position;
+		out.drift = out.velocity;
+		out.rotation = deck->xf.basis.get_rotation_quaternion() * out.rotation;
+		out.aim = deck->xf.xform(out.aim);
+		const bool over = Math::abs(out.berth.x) <= deck->half_x && Math::abs(out.berth.z) <= deck->half_z;
+		if (out.mode != MODE_GROUND && (!over || out.berth.y < -0.3)) {
+			_leave_deck(out, *deck);
+			out.reference = transport(out.reference, up_at(out.position));
+		} else {
+			out.position = deck->xf.xform(out.berth);
+			out.velocity = deck->xf.basis.xform(out.drift) + deck->velocity;
+		}
+		return out;
+	}
+
+	// After a tick of any other kind: landed on a deck, climbed onto one from the water or a shore, or kept off its
+	// side and its underside.
+	void _meet_decks(WalkerState &r_out, const WalkerState &p_in, const Vector3 &p_up, const Vector3 &p_wish) const {
+		for (uint32_t i = 0; i < decks.size(); ++i) {
+			const Deck &d = decks[i];
+			const Vector3 at = d.xf.xform_inv(r_out.position);
+			const double beside = 0.35; // the hull's side meets the body's
+			if (Math::abs(at.x) > d.half_x + beside || Math::abs(at.z) > d.half_z + beside || at.y > 0.3 || at.y < -4.0) {
+				continue;
+			}
+			const bool over = Math::abs(at.x) <= d.half_x && Math::abs(at.z) <= d.half_z;
+			const Vector3 berth(CLAMP(at.x, -(d.half_x - 0.3), d.half_x - 0.3), 0.0, CLAMP(at.z, -(d.half_z - 0.3), d.half_z - 0.3));
+			if (r_out.mode == MODE_AIR || r_out.mode == MODE_GLIDE) {
+				// The deck may have come up to meet it, so from a little under counts as from over it.
+				const Vector3 was = d.xf.xform_inv(p_in.position);
+				const Vector3 falling = d.xf.basis.xform_inv(r_out.velocity - d.velocity);
+				if (over && at.y <= 0.02 && was.y > -0.35 && falling.y <= 0.0) {
+					_board(r_out, d, Vector3(at.x, 0.0, at.z), Vector3(falling.x, 0.0, falling.z));
+					return;
+				}
+				continue;
+			}
+			if (r_out.mode == MODE_DIVE) {
+				// Under it: its middle kept a body's depth below the hull.
+				const double under = at.y + SWIM_CENTRE + 0.9;
+				if (under > 0.0) {
+					r_out.position -= d.xf.basis.get_column(1) * under;
+					r_out.velocity -= p_up * MAX(r_out.velocity.dot(p_up), 0.0);
+				}
+				continue;
+			}
+			if (r_out.mode != MODE_GROUND && r_out.mode != MODE_SWIM) {
+				continue;
+			}
+			const double rise = -at.y; // the deck over the feet
+			Vector3 toward = d.xf.basis.xform(berth - Vector3(at.x, 0.0, at.z));
+			if (over) {
+				toward = d.xf.origin - r_out.position;
+			}
+			toward -= p_up * toward.dot(p_up);
+			const bool wanted = p_wish.length_squared() > 0.04 && toward.length_squared() > 1e-9 && p_wish.normalized().dot(toward.normalized()) > 0.35;
+			if (rise > -0.3 && rise < (r_out.mode == MODE_SWIM ? BOARD_FROM_WATER : BOARD_FROM_LAND) && wanted && !(r_out.flags & FLAG_NO_CLIMB)) {
+				_board(r_out, d, berth, Vector3());
+				return;
+			}
+			if (rise > 0.0) {
+				// Its side: out to it by the nearest way.
+				const double x = d.half_x + beside - Math::abs(at.x);
+				const double z = d.half_z + beside - Math::abs(at.z);
+				Vector3 out;
+				if (x < z) {
+					out.x = at.x < 0.0 ? -x : x;
+				} else {
+					out.z = at.z < 0.0 ? -z : z;
+				}
+				out = d.xf.basis.xform(out);
+				out -= p_up * out.dot(p_up);
+				r_out.position += out;
+			}
+		}
+	}
+
 	// What a ground tick's input means for the move table.
 	struct Ground {
 		Vector3 up;
@@ -1902,10 +2464,11 @@ private:
 			--r_out.rest;
 			return;
 		}
-		if (r_out.mode != MODE_GROUND || r_out.action != ACTION_NONE) {
+		if ((r_out.mode != MODE_GROUND && r_out.mode != MODE_SWIM) || r_out.action != ACTION_NONE) {
 			return;
 		}
-		const uint32_t filled = uint32_t(r_out.stamina) + stamina_regen;
+		// Afloat it comes back half as fast.
+		const uint32_t filled = uint32_t(r_out.stamina) + (r_out.mode == MODE_SWIM ? stamina_regen / 2 : stamina_regen);
 		r_out.stamina = uint16_t(MIN(filled, uint32_t(stamina_max)));
 		if (r_out.stamina == stamina_max) {
 			r_out.flags &= ~FLAG_EXHAUSTED;

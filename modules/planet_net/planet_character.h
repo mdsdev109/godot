@@ -290,6 +290,31 @@ public:
 	bool is_dead() const { return state.action == PlanetNet::ACTION_DEATH; }
 	int get_poise_max() const { return int(walker.poise_max); }
 
+	// The sea (planet_water.h; planet-demo docs/SWIMMING.md). set_ocean_waves hands the process the waves the game draws
+	// (SeaWaves::take), once, for every walker in it; get_wave_height is how high they stand over a place at rest, m,
+	// by the engine's own sum -- what a check holds against the drawn one.
+	static bool set_ocean_waves(const Dictionary &p_table) { return PlanetNet::sea_waves().take(p_table); }
+	static bool has_ocean_waves() { return PlanetNet::sea_waves().ready; }
+	static double get_wave_height(const Vector3 &p_rest, double p_rough, double p_depth, double p_seconds);
+	void set_water(bool p_on) { walker.water.on = p_on; }
+	bool get_water() const { return walker.water.on; }
+	// The tick of the last step (the next is one on), and the sky's shift from it (SkyShift).
+	void set_tick(int64_t p_tick) { walker.water.tick = uint32_t(p_tick); }
+	int64_t get_tick() const { return int64_t(walker.water.tick); }
+	void set_sky_shift(double p_offset, double p_from_tick, double p_before) {
+		walker.water.sky_offset = p_offset;
+		walker.water.sky_from = p_from_tick;
+		walker.water.sky_before = p_before;
+	}
+	void set_sea(double p_rough) {
+		state.sea_to = uint16_t(CLAMP(int(Math::round(p_rough * 1000.0)), 0, 1000));
+		state.sea = state.sea_to;
+	}
+	double get_sea() const { return double(state.sea) / 1000.0; }
+	double water_over(const Vector3 &p_point) const { return walker.wet_at(p_point, get_sea(), walker.water.now()).over; }
+	double water_column(const Vector3 &p_point) const { return walker.wet_at(p_point, get_sea(), walker.water.now()).column; }
+	double get_float_depth() const { return walker.float_depth; }
+
 	// The move table (planet_net_moves.h), for whoever draws or shows the moves: a move by id as a
 	// Dictionary of its fields, how many ids there are, and the table's hash.
 	static Dictionary get_move_info(int p_id);
