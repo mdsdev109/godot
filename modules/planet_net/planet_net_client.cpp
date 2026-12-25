@@ -106,6 +106,7 @@ Error PlanetNetClient::prepare_switch(const String &p_address, int p_port) {
 	standby().conditions = link().conditions;
 	standby_up = false;
 	standby_ready = false;
+	standby_early.clear();
 	standby_address = p_address;
 	standby_port = p_port;
 	peers[1 - primary] = standby().connect_to(p_address, p_port);
@@ -122,7 +123,8 @@ void PlanetNetClient::_poll_standby() {
 	}
 	LocalVector<PlanetNetLink::Event> events;
 	standby().poll(events);
-	for (PlanetNetLink::Event &ev : events) {
+	for (uint32_t i = 0; i < events.size(); ++i) {
+		PlanetNetLink::Event &ev = events[i];
 		switch (ev.kind) {
 			case PlanetNetLink::EVENT_CONNECTED:
 				_send_hello(standby(), peers[1 - primary], HELLO_STANDBY);
@@ -134,6 +136,11 @@ void PlanetNetClient::_poll_standby() {
 				return;
 			case PlanetNetLink::EVENT_RECEIVED: {
 				if (ev.data.is_empty() || ev.data[0] != MSG_WELCOME) {
+					// What the world's channel brings is only ever sent to a player's own client: it overtook the
+					// welcome, which is on another channel (one packet lost is enough). Kept until that is here.
+					if (ev.channel == CHANNEL_WORLD) {
+						standby_early.push_back(std::move(ev.data));
+					}
 					break; // nothing else is for a standby connection
 				}
 				Reader r(ev.data.ptr(), ev.data.size());
@@ -164,7 +171,24 @@ void PlanetNetClient::_poll_standby() {
 					standby_ready = true;
 				} else {
 					regions.volume_cell = volume_cell;
+					LocalVector<LocalVector<uint8_t>> early;
+					SWAP(early, standby_early);
 					_promote(sid, entity, carried ? &carry : nullptr);
+					for (uint32_t k = 0; k < early.size() && link().is_open(); ++k) {
+						_handle(early[k]);
+					}
+					// What came with the welcome is the server's to us as any other: taken off the link already,
+					// left here it was lost for good, reliable or not -- the sky's time, the weather put on the
+					// planet and the terraformed ground, all sent as a player arrives.
+					for (++i; i < events.size() && link().is_open(); ++i) {
+						if (events[i].kind == PlanetNetLink::EVENT_DISCONNECTED) {
+							disconnect_from_server();
+							return;
+						}
+						if (events[i].kind == PlanetNetLink::EVENT_RECEIVED) {
+							_handle(events[i].data);
+						}
+					}
 					return;
 				}
 			} break;

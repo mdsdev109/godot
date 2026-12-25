@@ -101,6 +101,8 @@ private:
 	PlanetNetLink &standby() { return links[1 - primary]; }
 	bool standby_up = false; // connected, hello sent
 	bool standby_ready = false; // welcomed with no entity: inputs go there too
+	// Heard on it before its welcome with our player (CHANNEL_WORLD): handled once that is here.
+	LocalVector<LocalVector<uint8_t>> standby_early;
 	String standby_address;
 	int standby_port = 0;
 	int switch_count = 0;
