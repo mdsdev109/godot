@@ -148,12 +148,12 @@ void PlanetNetClient::_poll_standby() {
 				const uint16_t version = r.u16();
 				const uint16_t sid = r.u16();
 				const uint64_t entity = r.u64();
-				r.f64(); // region radius
-				r.u32(); // regions per edge
+				const double region_radius = r.f64();
+				const uint32_t region_resolution = r.u32();
 				// The welcome's layout is MSG_WELCOME's (the case below): a field missing here reads every
 				// one after it wrong -- the volume cell (protocol 21) once did, and switches were corrected.
 				const double volume_cell = r.f64();
-				r.f64(); // walk speed
+				const double walk_speed = r.f64();
 				r.u64(); // move hash
 				Transform3D carry;
 				bool carried = false;
@@ -170,7 +170,14 @@ void PlanetNetClient::_poll_standby() {
 				if (entity == 0) {
 					standby_ready = true;
 				} else {
+					// The next server may be another planet's, of another size: every position it sends is an offset
+					// from one of its regions. Left as they were, all there -- its people, its deer, a raft just
+					// built -- was drawn kilometres off (planet-demo docs/INVARIANTS.md).
+					regions.radius = region_radius;
+					regions.resolution = region_resolution;
 					regions.volume_cell = volume_cell;
+					walker.radius = region_radius;
+					walker.speed = walk_speed;
 					LocalVector<LocalVector<uint8_t>> early;
 					SWAP(early, standby_early);
 					_promote(sid, entity, carried ? &carry : nullptr);
