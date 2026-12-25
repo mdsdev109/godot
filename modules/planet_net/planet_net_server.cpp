@@ -1338,7 +1338,8 @@ void PlanetNetServer::strike(int64_t p_attacker, int64_t p_target, const Vector3
 }
 
 namespace {
-constexpr uint32_t MAGIC_EXPORT = 0x32454e50; // "PNE2"
+constexpr uint32_t MAGIC_EXPORT = 0x33454e50; // "PNE3"
+constexpr uint32_t MAGIC_EXPORT_WHOLE = 0x32454e50; // "PNE2": the sea's fields and the deck's always there (WALK_WHOLE)
 constexpr uint32_t MAGIC_EXPORT_DRY = 0x58454e50; // "PNEX": from before the sea (WalkerState::sea); stores hold them
 enum ExportFlags : uint8_t {
 	EXPORT_WALKER = 1,
@@ -1428,7 +1429,7 @@ PackedInt64Array PlanetNetServer::import_entities(const PackedByteArray &p_bytes
 	PackedInt64Array out;
 	Reader r(p_bytes.ptr(), uint32_t(p_bytes.size()));
 	const uint32_t magic = r.u32();
-	if (magic != MAGIC_EXPORT && magic != MAGIC_EXPORT_DRY) {
+	if (magic != MAGIC_EXPORT && magic != MAGIC_EXPORT_WHOLE && magic != MAGIC_EXPORT_DRY) {
 		ERR_FAIL_V_MSG(out, "Not an entity export.");
 	}
 	const uint32_t from_tick = r.u32();
@@ -1458,7 +1459,7 @@ PackedInt64Array PlanetNetServer::import_entities(const PackedByteArray &p_bytes
 		const uint8_t awareness = r.u8();
 		WalkerState walk;
 		if (flags & EXPORT_WALKER) {
-			read_walk(r, walk, magic == MAGIC_EXPORT);
+			read_walk(r, walk, magic == MAGIC_EXPORT ? WALK_NOW : (magic == MAGIC_EXPORT_WHOLE ? WALK_WHOLE : WALK_DRY));
 		}
 		WalkerInput npc_in;
 		if (flags & EXPORT_NPC) {

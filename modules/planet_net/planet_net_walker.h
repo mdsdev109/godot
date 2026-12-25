@@ -213,10 +213,15 @@ inline void write_walk(W &w, const WalkerState &s) {
 	w.u8(s.rounds);
 	w.u8(s.settle);
 	w.u8(s.shot_settle);
-	w.u16(s.sea);
-	w.u16(s.sea_to);
-	w.u64(s.deck);
+	// Only what there is: this goes to a player in every snapshot, and out of the same budget as everyone near it.
+	const bool wet = s.sea != 0 || s.sea_to != 0;
+	w.u8((wet ? 1 : 0) | (s.deck != 0 ? 2 : 0));
+	if (wet) {
+		w.u16(s.sea);
+		w.u16(s.sea_to);
+	}
 	if (s.deck != 0) {
+		w.u64(s.deck);
 		w.f64(double(s.berth.x));
 		w.f64(double(s.berth.y));
 		w.f64(double(s.berth.z));
@@ -226,9 +231,14 @@ inline void write_walk(W &w, const WalkerState &s) {
 	}
 }
 
-// `p_sea` false: written before there was a sea to swim in (a store's, from an older build).
+enum WalkLayout : uint8_t {
+	WALK_DRY, // written before there was a sea to swim in (a store's, from an older build)
+	WALK_WHOLE, // the sea's and the deck's always there (a store's, from the first build with them)
+	WALK_NOW,
+};
+
 template <typename R>
-inline void read_walk(R &r, WalkerState &s, bool p_sea = true) {
+inline void read_walk(R &r, WalkerState &s, WalkLayout p_layout = WALK_NOW) {
 	s.reference.x = r.f64();
 	s.reference.y = r.f64();
 	s.reference.z = r.f64();
@@ -260,12 +270,10 @@ inline void read_walk(R &r, WalkerState &s, bool p_sea = true) {
 	s.rounds = r.u8();
 	s.settle = r.u8();
 	s.shot_settle = r.u8();
-	if (!p_sea) {
-		return;
-	}
-	s.sea = r.u16();
-	s.sea_to = r.u16();
-	s.deck = r.u64();
+	const uint8_t has = p_layout == WALK_NOW ? r.u8() : (p_layout == WALK_WHOLE ? 3 : 0);
+	s.sea = (has & 1) ? r.u16() : uint16_t(0);
+	s.sea_to = (has & 1) ? r.u16() : uint16_t(0);
+	s.deck = (has & 2) ? r.u64() : 0;
 	if (s.deck != 0) {
 		s.berth.x = r.f64();
 		s.berth.y = r.f64();
