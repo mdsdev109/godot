@@ -553,6 +553,7 @@ void PlanetNetClient::_confirm(uint32_t p_tick, const WalkerState &p_state) {
 		// The server is past our prediction, or it fell out of the history: start again from its word.
 		if (p_tick >= predicted_tick || frames.is_empty() || p_tick < frames[0].tick) {
 			++prediction_resets;
+			clock_behind = clock_behind || p_tick > predicted_tick;
 			smoothing = predicted.position.distance_to(p_position) > SNAP_DISTANCE ? Vector3() : smoothing + predicted.position - p_position;
 			predicted_tick = p_tick;
 			predicted = p_state;
@@ -660,6 +661,21 @@ void PlanetNetClient::_on_pong(double p_sent_clock, double p_server_ticks) {
 	ClockSample s;
 	s.rtt = rtt;
 	s.offset = (p_server_ticks + 0.5 * rtt * TICK_HZ) - clock * TICK_HZ;
+	// A sample is out by half its round trip at most. Two that cannot both be so were read by different clocks: this
+	// one lost time between them -- the game stood still, and only so many physics steps are caught up after. The old
+	// ones are then of no use, and the clock goes straight to the new. Kept until sixteen more had pushed them out, they
+	// held it behind the server's for four seconds after every hitch: nothing predicted, no input sent, every button
+	// dead. Likewise when the server has said how it stood at a tick this had yet to predict (_confirm).
+	bool stale = clock_behind;
+	for (const ClockSample &old : clock_samples) {
+		stale = stale || Math::abs(old.offset - s.offset) > 0.5 * (old.rtt + s.rtt) * TICK_HZ + CLOCK_SLIP_TICKS;
+	}
+	if (stale) {
+		clock_samples.clear();
+		next_clock_sample = 0;
+		clock_valid = false;
+		clock_behind = false;
+	}
 	if (clock_samples.size() < CLOCK_SAMPLES) {
 		clock_samples.push_back(s);
 	} else {

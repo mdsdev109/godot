@@ -63,6 +63,7 @@ public:
 	// Predicted ticks kept for reconciliation: must cover a round trip plus the lead.
 	static constexpr int PREDICTION_FRAMES = 128;
 	static constexpr int CLOCK_SAMPLES = 16;
+	static constexpr double CLOCK_SLIP_TICKS = 1.0; // past what their round trips allow, two samples disagree
 
 private:
 	struct Sample {
@@ -144,6 +145,7 @@ private:
 	// the lowest-round-trip sample.
 	double server_time = 0.0;
 	bool clock_valid = false;
+	bool clock_behind = false; // the server is past the prediction: the next sample replaces the rest
 	LocalVector<ClockSample> clock_samples;
 	uint32_t next_clock_sample = 0;
 	double ping_timer = 0.0;
