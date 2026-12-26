@@ -51,8 +51,21 @@ struct Bend {
 	Vector3 centre;
 	double radius = 0.0; // the planet's, the flattening's: the true sphere
 	double drawn = 0.0; // the sphere it is drawn on round the eye; radius (or 0): not bent
+	double relief = 1.0; // heights over the radius are drawn this much of themselves (planet_flatten.gd relief_at)
 
-	bool bent() const { return radius > 0.0 && drawn > radius * (1.0 + 1e-9); }
+	bool flattened() const { return radius > 0.0 && drawn > radius * (1.0 + 1e-9); }
+	bool bent() const { return flattened() || (radius > 0.0 && relief < 1.0); }
+
+	// How high heights are drawn, against how high they are, for an eye `p_height` over the sea: as they are below the
+	// start, pressed down from there to nothing at the end (planet_flatten.gd relief_at with its low at 0, the ground's
+	// own: gpu_world terrain_relief). An end not past the start: always as they are.
+	static double relief_at(double p_height, double p_start, double p_end) {
+		if (p_end <= p_start) {
+			return 1.0;
+		}
+		const double rest = 1.0 - CLAMP((p_height - p_start) / (p_end - p_start), 0.0, 1.0);
+		return MAX(rest * rest, 0.01);
+	}
 
 	// The sphere drawn round an eye where the flattening, onto `p_ground_radius`, is at `p_amount`: curvature
 	// between the true sphere's and the ground picture's.
@@ -106,7 +119,7 @@ struct Bend {
 		if (!_frame(p_eye, p_true, centre, up, t, ang, r)) {
 			return p_true;
 		}
-		const double h = r - radius;
+		const double h = (r - radius) * relief;
 		const double th = ang * radius / drawn;
 		const Vector3 drawn_centre = centre + up * (radius - drawn);
 		return drawn_centre + (t * PlanetDetMath::sin(th) + up * PlanetDetMath::cos(th)) * (drawn + h);
@@ -126,7 +139,7 @@ struct Bend {
 		if (!_frame(p_eye, p_drawn, drawn_centre, up, t, th, r)) {
 			return p_drawn;
 		}
-		const double h = r - drawn;
+		const double h = (r - drawn) / relief;
 		const double ang = MIN(th * drawn / radius, Math::PI);
 		return centre + (t * PlanetDetMath::sin(ang) + up * PlanetDetMath::cos(ang)) * (radius + h);
 	}

@@ -233,9 +233,12 @@ private:
 	bool _drawn_ship(uint64_t p_id, Transform3D &r_xf) const;
 	// Something the server said happened at a place, at a tick: aboard a ship, there on it as it is drawn.
 	Vector3 _drawn_point(const Vector3 &p_point, uint32_t p_tick) const;
-	// Where a point off the ship `p_deck` is to one aboard it: gone as far as the ship has, since a tick.
-	Vector3 _gone_with(uint64_t p_deck, const Vector3 &p_point, uint32_t p_tick) const;
 	Vector3 _drawn_at(const PlanetNet::WalkerState &p_state, double p_tick) const;
+	// set_aim_point: the ship it is on (0: the world), and where there.
+	bool aim_placed = false;
+	uint64_t aim_on = 0;
+	Vector3 aim_place;
+	void _place_aim();
 	bool teleport_restart = false;
 	uint32_t last_confirmed_tick = 0;
 	Vector3 smoothing; // visual offset left by the last corrections, decaying to zero
@@ -417,12 +420,32 @@ public:
 	// from a muzzle through a point; a line drawn straight from an eye flattened by `amount` -- the camera's,
 	// for what is under the crosshair; the first surface along a path, {point, normal, chord} or {}; and where
 	// the predicted player's shot would start.
-	void set_bend(double p_ground_radius, double p_radius, double p_sea_radius, double p_fade_start, double p_fade_end) {
-		walker.set_bend(p_ground_radius, p_radius, p_sea_radius, p_fade_start, p_fade_end);
+	void set_bend(double p_ground_radius, double p_radius, double p_sea_radius, double p_fade_start, double p_fade_end, double p_relief_start, double p_relief_end) {
+		walker.set_bend(p_ground_radius, p_radius, p_sea_radius, p_fade_start, p_fade_end, p_relief_start, p_relief_end);
 	}
-	// `carry`, how fast what the shooter is aboard goes, and the gun's `speed`: a shot goes on with it as well.
-	PackedVector3Array shot_path(const Vector3 &p_from, const Vector3 &p_through, double p_range, const Vector3 &p_carry, double p_speed) const { return walker.shot_path_points(p_from, p_through, p_range, p_carry, p_speed); }
-	double shot_speed(const Vector3 &p_from, const Vector3 &p_through, const Vector3 &p_carry, double p_speed) const { return walker.shot_speed(p_from, p_through, p_carry, p_speed); }
+	PackedVector3Array shot_path(const Vector3 &p_from, const Vector3 &p_through, double p_range) const { return walker.shot_path_points(p_from, p_through, p_range); }
+	// A shot as it is to be drawn, true points (Walker::shot_line_points): fired the way `p_way`, a cast's.
+	PackedVector3Array shot_line(const Vector3 &p_from, const Vector3 &p_way, const Vector3 &p_through, double p_range, bool p_above) const { return walker.shot_line_points(p_from, p_way, p_through, p_range, p_above); }
+	// What is under the crosshair, each thing where it is drawn (Walker::pick), the ships as they are on the screen; and the way
+	// the predicted player's shot goes to pass through a point there.
+	Dictionary pick(const Vector3 &p_eye, const Vector3 &p_dir, double p_range, double p_amount) {
+		LocalVector<PlanetNet::Walker::Deck> drawn;
+		_gather_drawn_decks(drawn);
+		SWAP(drawn, walker.decks);
+		const Dictionary d = walker.pick(p_eye, p_dir, p_range, p_amount, predicted.deck);
+		SWAP(drawn, walker.decks);
+		return d;
+	}
+	Vector3 shot_way(const Vector3 &p_from, const Vector3 &p_through) {
+		LocalVector<PlanetNet::Walker::Deck> drawn;
+		_gather_drawn_decks(drawn);
+		SWAP(drawn, walker.decks);
+		const Vector3 way = walker.shot_way(p_from, p_through, predicted.deck);
+		SWAP(drawn, walker.decks);
+		return way;
+	}
+	// Where a point is drawn for an eye at `p_eye`, on the planet's own terms: a shot's end, along the line it is seen on.
+	Vector3 drawn_at(const Vector3 &p_eye, const Vector3 &p_point) const { return walker.bend_at(p_eye).to_drawn(p_eye, p_point); }
 	PackedVector3Array drawn_path(const Vector3 &p_eye, const Vector3 &p_dir, double p_range, double p_amount) const { return walker.drawn_path_points(p_eye, p_dir, p_range, p_amount); }
 	Dictionary trace_path(const PackedVector3Array &p_points) {
 		LocalVector<PlanetNet::Walker::Deck> drawn;
@@ -433,8 +456,6 @@ public:
 		return d;
 	}
 	Vector3 get_predicted_muzzle() const { return walker.muzzle(predicted); }
-	// How fast what the predicted player is aboard goes, where its muzzle is: a shot goes on with it.
-	Vector3 get_predicted_carry() const;
 	Dictionary get_bend() const { return walker.bend_info(); }
 	Vector3 drawn_way(const Vector3 &p_from, const Vector3 &p_through) const { return walker.drawn_way(p_from, p_through); }
 	// Another entity's aim, as the server says it: {pitch (radians; NAN, not aiming a gun), glint 0..1}.
@@ -502,9 +523,10 @@ public:
 	// Which way is up for whoever is aboard a ship -- its floor's -- as drawn; the world's for anyone else.
 	Vector3 get_predicted_up() const;
 	Vector3 get_entity_up(int64_t p_id) const;
-	// Where to say one aims for what is at `p_point` on the screen, as an offset from the predicted player: aboard, with
-	// `p_aboard` the point is the ship's -- a shipmate, a wall -- and goes with it from the moment drawn to the tick.
-	Vector3 aim_at(const Vector3 &p_point, bool p_aboard) const;
+	// What the next ticks' input aims at (set_ability_input's aim, until it is set again): what is at `p_point` on the screen.
+	// Each tick is told of it as an offset from where the player is at that tick -- a ship takes them 2 m in one -- and where it
+	// is then: something on a ship goes with that, anything else stays where it is.
+	void set_aim_point(const Vector3 &p_point);
 	bool is_predicted_crouching() const { return (predicted.flags & PlanetNet::FLAG_CROUCH) != 0; }
 	// Stamina in the walker's units (0..stamina_max), and whether it is spent out and refilling.
 	int get_predicted_stamina() const { return int(predicted.stamina); }

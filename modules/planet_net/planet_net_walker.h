@@ -496,6 +496,14 @@ struct Walker {
 	double bend_sea_radius = 0.0;
 	double bend_fade_start = 40.0;
 	double bend_fade_end = 900.0;
+	// And heights drawn pressed down for an eye over `bend_relief_start`, to nothing at `bend_relief_end` (the same: never).
+	double bend_relief_start = 0.0;
+	double bend_relief_end = 0.0;
+	// A ship this far over the ground is drawn where it truly is once the flattening is gone; the one a shooter is aboard
+	// always is (planet-demo system/planet_game.gd _aloft).
+	static constexpr double ALOFT_M = 60.0;
+	// A point aimed at this near a ship is on it, or on somebody standing there.
+	static constexpr double ON_SHIP = 2.0;
 	// A shot's path is cast in chords this long: they sag from the bent path by step^2/8 times the
 	// difference in curvature, 2 mm on a 5 km planet.
 	static constexpr double SHOT_STEP = 8.0;
@@ -1429,6 +1437,7 @@ struct Walker {
 		if (bend_ground_radius > 0.0 && bend_radius > 0.0 && uniform_down.length_squared() == 0.0) {
 			const double over_sea = (p_eye - gravity_centre).length() - bend_sea_radius;
 			b.drawn = Bend::drawn_for(bend_radius, bend_ground_radius, Bend::amount_at(over_sea, bend_fade_start, bend_fade_end));
+			b.relief = Bend::relief_at(over_sea, bend_relief_start, bend_relief_end);
 		}
 		return b;
 	}
@@ -1445,32 +1454,57 @@ struct Walker {
 		b.path_along(p_from, way, p_range, SHOT_STEP, r_points);
 	}
 
-	// A shot fired aboard something goes on with it as well: `p_carry` m/s, how fast that went where the muzzle was. Its way
-	// over the world, and how fast it goes along that (r_speed, the gun's before).
-	static Vector3 carried_way(const Vector3 &p_way, const Vector3 &p_carry, double &r_speed) {
-		if (p_carry == Vector3() || r_speed <= 0.0) {
-			return p_way;
+	// What is on the screen is not all drawn alike: the planet flattened round the eye, its heights pressed down from high up,
+	// and ships in the air where they truly are. So a line straight on the screen truly runs two ways at once, and is met by
+	// each thing on the way that thing is drawn: `ground`, for the planet and all that stands on it, and `air`, truly straight.
+	// Point k of both is k steps along the line as it is seen, so what is met first on either is what is seen first.
+	struct Line {
+		LocalVector<Vector3> ground;
+		LocalVector<Vector3> air;
+	};
+	static void line_along(const Bend &p_bend, const Vector3 &p_from, const Vector3 &p_way, double p_range, Line &r_line) {
+		p_bend.path_along(p_from, p_way, p_range, SHOT_STEP, r_line.ground);
+		Bend straight;
+		straight.path_along(p_from, p_way, p_range, SHOT_STEP, r_line.air);
+	}
+
+	// Whether a ship is drawn where it truly is, for one aboard `p_own` whose planet is drawn by `p_bend`.
+	bool drawn_apart(const Deck &p_deck, uint64_t p_own, const Bend &p_bend) const {
+		if (!p_deck.ship()) {
+			return false;
 		}
-		const Vector3 v = p_way * r_speed + p_carry;
-		r_speed = v.length();
-		return v / r_speed;
+		if (p_deck.id == p_own) {
+			return true;
+		}
+		if (p_bend.radius <= 0.0 || p_bend.flattened()) {
+			return false;
+		}
+		const Vector3 at = p_deck.xf.origin - gravity_centre;
+		return at.length() - field_radius(at.normalized()) > ALOFT_M;
 	}
 
-	// How fast a deck goes where a point of the world is, by how it went this last tick.
-	static Vector3 deck_going(const Deck &p_deck, const Vector3 &p_at, double p_dt) {
-		return (p_at - p_deck.was.xform(p_deck.xf.xform_inv(p_at))) / p_dt;
+	// The way a shot from `p_from` goes, as seen, to pass through `p_through` where that is drawn: on a ship drawn apart (of
+	// `decks`), straight; anywhere else, as the planet is drawn.
+	Vector3 shot_way(const Vector3 &p_from, const Vector3 &p_through, uint64_t p_own) const {
+		const Bend b = bend_at(p_from);
+		for (uint32_t i = 0; b.bent() && i < decks.size(); ++i) {
+			if (drawn_apart(decks[i], p_own, b) && decks[i].bounds.grow(ON_SHIP).has_point(decks[i].xf.xform_inv(p_through))) {
+				return (p_through - p_from).normalized();
+			}
+		}
+		return b.drawn_way(p_from, p_through);
 	}
 
-	// The first of a ship's floors and walls along a path, r_points[k] passed p_times[k] seconds from now while the ship goes on
-	// at `p_going`: r_on on the ship as it lies now, and how far along (the chord and the fraction of it).
-	bool trace_ship(const Deck &p_deck, const LocalVector<Vector3> &p_points, const LocalVector<double> &p_times, const Vector3 &p_going, Vector3 &r_on, double &r_along) const {
+	// The first of a ship's floors and walls along a path: r_on on the ship as it lies now, and how far along (the chord and the
+	// fraction of it). `p_times`, if given: point k is passed that many seconds from now, the ship going on at its velocity.
+	bool trace_ship(const Deck &p_deck, const LocalVector<Vector3> &p_points, const LocalVector<double> *p_times, Vector3 &r_on, double &r_along) const {
 		if (!p_deck.ship()) {
 			return false;
 		}
 		const AABB box = p_deck.bounds.grow(0.1);
 		for (uint32_t k = 0; k + 1 < p_points.size(); ++k) {
-			const Vector3 a = p_deck.xf.xform_inv(p_points[k] - p_going * p_times[k]);
-			const Vector3 b = p_deck.xf.xform_inv(p_points[k + 1] - p_going * p_times[k + 1]);
+			const Vector3 a = p_deck.xf.xform_inv(p_points[k] - (p_times != nullptr ? p_deck.velocity * (*p_times)[k] : Vector3()));
+			const Vector3 b = p_deck.xf.xform_inv(p_points[k + 1] - (p_times != nullptr ? p_deck.velocity * (*p_times)[k + 1] : Vector3()));
 			if (!box.has_point(a) && !box.has_point(b) && !box.intersects_segment(a, b)) {
 				continue;
 			}
@@ -1483,6 +1517,34 @@ struct Walker {
 			}
 		}
 		return false;
+	}
+
+	// The first surface along a line as it is drawn -- the ground and what is built on it, and the ships of `decks` -- with
+	// the ship it is on (0: none). How far along: the chord and the fraction of it. Leaves `decks` as they were.
+	bool trace_line(const Line &p_line, const Bend &p_bend, uint64_t p_own, const LocalVector<double> *p_times, Vector3 &r_on, double &r_along, uint64_t &r_deck) {
+		LocalVector<Deck> ships;
+		SWAP(ships, decks);
+		int chord = -1;
+		const bool ground = trace(p_line.ground, r_on, nullptr, chord);
+		SWAP(ships, decks);
+		bool met = ground;
+		r_deck = 0;
+		r_along = double(p_line.ground.size());
+		if (ground) {
+			const double len = p_line.ground[chord].distance_to(p_line.ground[chord + 1]);
+			r_along = double(chord) + (len > 1e-9 ? p_line.ground[chord].distance_to(r_on) / len : 0.0);
+		}
+		for (uint32_t i = 0; i < decks.size(); ++i) {
+			Vector3 on;
+			double along = 0.0;
+			if (trace_ship(decks[i], drawn_apart(decks[i], p_own, p_bend) ? p_line.air : p_line.ground, p_times, on, along) && along < r_along) {
+				met = true;
+				r_along = along;
+				r_on = on;
+				r_deck = decks[i].id;
+			}
+		}
+		return met;
 	}
 
 	// The first surface along a path of points -- the analytic ground, a collider -- and the chord it is in
@@ -1501,14 +1563,16 @@ struct Walker {
 	// For scripts (PlanetCharacter, PlanetNetClient, PlanetNetServer): the bend's settings, a shot's path, a
 	// line drawn straight from an eye whose flattening is at `p_amount` (a camera's: where the crosshair
 	// points), and the first surface along a path: {point, normal, chord} or {}.
-	void set_bend(double p_ground_radius, double p_radius, double p_sea_radius, double p_fade_start, double p_fade_end) {
+	void set_bend(double p_ground_radius, double p_radius, double p_sea_radius, double p_fade_start, double p_fade_end, double p_relief_start = 0.0, double p_relief_end = 0.0) {
 		bend_ground_radius = MAX(p_ground_radius, 0.0);
 		bend_radius = MAX(p_radius, 0.0);
 		bend_sea_radius = p_sea_radius;
 		bend_fade_start = p_fade_start;
 		bend_fade_end = p_fade_end;
+		bend_relief_start = p_relief_start;
+		bend_relief_end = p_relief_end;
 	}
-	// {ground_radius, radius, sea_radius, fade_start, fade_end}: what a script can compare between a server and its
+	// {ground_radius, radius, sea_radius, fade_start, fade_end, relief_start, relief_end}: what a script can compare between a server and its
 	// client (they must bend alike).
 	Dictionary bend_info() const {
 		Dictionary d;
@@ -1517,22 +1581,51 @@ struct Walker {
 		d["sea_radius"] = bend_sea_radius;
 		d["fade_start"] = bend_fade_start;
 		d["fade_end"] = bend_fade_end;
+		d["relief_start"] = bend_relief_start;
+		d["relief_end"] = bend_relief_end;
 		return d;
 	}
-	PackedVector3Array shot_path_points(const Vector3 &p_from, const Vector3 &p_through, double p_range, const Vector3 &p_carry, double p_speed) const {
+	PackedVector3Array shot_path_points(const Vector3 &p_from, const Vector3 &p_through, double p_range) const {
 		LocalVector<Vector3> points;
-		const Bend b = bend_at(p_from);
-		Vector3 way = b.drawn_way(p_from, p_through);
-		if (way == Vector3()) {
-			way = -up_at(p_from);
-		}
-		double speed = p_speed;
-		b.path_along(p_from, carried_way(way, p_carry, speed), p_range, SHOT_STEP, points);
+		shot_path(p_from, p_through, p_range, points);
 		return _packed(points);
 	}
-	double shot_speed(const Vector3 &p_from, const Vector3 &p_through, const Vector3 &p_carry, double p_speed) const {
-		double speed = p_speed;
-		return carried_way(bend_at(p_from).drawn_way(p_from, p_through), p_carry, speed) == Vector3() ? 0.0 : speed;
+	// A shot fired from `p_from` the way `p_way` (as its shooter sees it) through `p_through`, for somebody else's eye or the
+	// shooter's own: true points to draw. `p_above`: that eye is over the flattening, and draws the streak where it truly is.
+	PackedVector3Array shot_line_points(const Vector3 &p_from, const Vector3 &p_way, const Vector3 &p_through, double p_range, bool p_above) const {
+		const Bend b = bend_at(p_from);
+		Line line;
+		if (!b.flattened() && !p_above) {
+			// From over the flattening, seen from the ground: truly from the gun to where it was aimed. The way it went for its
+			// shooter, past hills drawn low, is nobody else's.
+			const Vector3 truly = p_through - p_from;
+			line_along(Bend(), p_from, truly.length_squared() > 1e-9 ? truly : p_way, p_range, line);
+			return _packed(line.air);
+		}
+		line_along(b, p_from, p_way, p_range, line);
+		return _packed(p_above && !b.flattened() ? line.air : line.ground);
+	}
+	// What a line drawn straight from an eye meets first, each thing where it is drawn (Line): {ground, air: the line's points;
+	// and where it meets something, point, along (chord and fraction), deck (0: no ship)}. `p_amount`: the picture's.
+	Dictionary pick(const Vector3 &p_eye, const Vector3 &p_dir, double p_range, double p_amount, uint64_t p_own) {
+		Bend b = bend_at(p_eye);
+		if (bend_ground_radius > 0.0 && uniform_down.length_squared() == 0.0) {
+			b.drawn = Bend::drawn_for(bend_radius, bend_ground_radius, p_amount);
+		}
+		Line line;
+		line_along(b, p_eye, p_dir, p_range, line);
+		Dictionary d;
+		d["ground"] = _packed(line.ground);
+		d["air"] = _packed(line.air);
+		Vector3 on;
+		double along = 0.0;
+		uint64_t deck = 0;
+		if (trace_line(line, b, p_own, nullptr, on, along, deck)) {
+			d["point"] = on;
+			d["along"] = along;
+			d["deck"] = int64_t(deck);
+		}
+		return d;
 	}
 	PackedVector3Array drawn_path_points(const Vector3 &p_eye, const Vector3 &p_dir, double p_range, double p_amount) const {
 		Bend b;
@@ -1596,11 +1689,6 @@ struct Walker {
 	// The way a line drawn straight from `p_from` goes to pass through `p_through`, as the planet is drawn round
 	// `p_from` (Bend::drawn_way).
 	Vector3 drawn_way(const Vector3 &p_from, const Vector3 &p_through) const { return bend_at(p_from).drawn_way(p_from, p_through); }
-
-	// A shot's path from `p_from` along the drawn way `p_way` (shot_path's, turned by a spread).
-	void shot_path_along(const Vector3 &p_from, const Vector3 &p_way, double p_range, LocalVector<Vector3> &r_points) const {
-		bend_at(p_from).path_along(p_from, p_way, p_range, SHOT_STEP, r_points);
-	}
 
 	// Whether a body is drawn low for a shot: crouched, or rolling.
 	static bool low_body(const WalkerState &p_state) {
@@ -2375,7 +2463,8 @@ private:
 		out.berth = out.position;
 		out.drift = out.velocity;
 		out.rotation = deck->xf.basis.get_rotation_quaternion() * out.rotation;
-		out.aim = deck->xf.xform(out.aim);
+		// Aimed at something off it, and not again this tick: that has not gone on with it.
+		out.aim = out.aim == s.aim && deck->ship() && !deck->bounds.grow(ON_SHIP).has_point(s.aim) ? p_state.aim : deck->xf.xform(out.aim);
 		if (deck->ship()) {
 			bool off = false;
 			if (out.mode != MODE_GROUND) {

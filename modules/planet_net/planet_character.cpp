@@ -129,7 +129,7 @@ Dictionary PlanetCharacter::get_move_info(int p_id) {
 
 void PlanetCharacter::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("set_field", "field"), &PlanetCharacter::set_field);
-	ClassDB::bind_method(D_METHOD("set_bend", "ground_radius", "radius", "sea_radius", "fade_start", "fade_end"), &PlanetCharacter::set_bend);
+	ClassDB::bind_method(D_METHOD("set_bend", "ground_radius", "radius", "sea_radius", "fade_start", "fade_end", "relief_start", "relief_end"), &PlanetCharacter::set_bend, DEFVAL(0.0), DEFVAL(0.0));
 	ClassDB::bind_method(D_METHOD("shot_path", "from", "through", "range"), &PlanetCharacter::shot_path);
 	ClassDB::bind_method(D_METHOD("drawn_path", "eye", "dir", "range", "amount"), &PlanetCharacter::drawn_path);
 	ClassDB::bind_method(D_METHOD("trace_path", "points"), &PlanetCharacter::trace_path);

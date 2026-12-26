@@ -508,7 +508,7 @@ void PlanetNetServer::_send_health(const Entity &p_entity) {
 	link.send(p_entity.owner_peer, CHANNEL_CONTROL, w.data(), true);
 }
 
-void PlanetNetServer::_send_cast(uint64_t p_caster, const Entity &p_entity, uint32_t p_start, const Vector3 *p_end, float p_speed, const Vector3 &p_carry) {
+void PlanetNetServer::_send_cast(uint64_t p_caster, const Entity &p_entity, uint32_t p_start, const Vector3 *p_end, float p_speed, const Vector3 &p_way) {
 	const Vector3 end = p_end != nullptr ? *p_end : p_entity.walk.aim;
 	Writer w;
 	w.u8(MSG_CAST);
@@ -522,9 +522,9 @@ void PlanetNetServer::_send_cast(uint64_t p_caster, const Entity &p_entity, uint
 	w.f64(end.y);
 	w.f64(end.z);
 	w.f32(p_speed);
-	w.f32(float(p_carry.x));
-	w.f32(float(p_carry.y));
-	w.f32(float(p_carry.z));
+	w.f32(float(p_way.x));
+	w.f32(float(p_way.y));
+	w.f32(float(p_way.z));
 	for (KeyValue<int, Client> &C : clients) {
 		const Client &c = C.value;
 		const View *seen = c.views.getptr(p_caster);
@@ -539,25 +539,33 @@ void PlanetNetServer::_send_cast(uint64_t p_caster, const Entity &p_entity, uint
 	cast["tick"] = int(p_start);
 	cast["end"] = end;
 	cast["speed"] = p_speed;
-	cast["carry"] = p_carry;
+	cast["way"] = p_way;
 	emit_signal(SNAME("cast"), cast);
 }
 
-// A shot from `r_attacker` (the move it is in), on the tick it is fired: its path from the muzzle through the point
-// it was aimed at, turned by its spread (Walker::shot_path_along, bent as the planet is drawn). Its first
-// Gun::instant metres are judged now, each body where the shooter saw it (`p_at`, as a swing's); the rest, if
-// nothing met it, flies as a bullet (_fly_bullets).
+// A shot from `r_attacker` (the move it is in), on the tick it is fired: the line from its muzzle through the point it was
+// aimed at, straight as its shooter sees it, turned by its spread. Each thing is judged where that line meets it as it is
+// drawn (Walker::Line). Its first Gun::instant metres are judged now, each body where the shooter saw it (`p_at`, as a
+// swing's); the rest, if nothing met it, flies as a bullet (_fly_bullets).
 void PlanetNetServer::_resolve_shot(uint64_t p_attacker, Entity &r_attacker, double p_at) {
 	const WalkerState shooter = walker_state(r_attacker);
 	const Move &m = moves().get(shooter.action);
 	_gather_decks(r_attacker.state, p_attacker);
+	// And whatever ship it is aimed at, for how that is drawn.
+	for (const uint64_t id : deck_ids) {
+		const Entity *d = entities.getptr(id);
+		const FloatShape *shape = d != nullptr ? float_types.getptr(int(d->state.type)) : nullptr;
+		if (shape != nullptr && shape->ship && walker.deck_of(id) == nullptr && d->state.position.distance_to(shooter.aim) < shape->reach + Walker::ON_SHIP) {
+			_push_deck(id, *d, *shape, 0);
+		}
+	}
 	const Vector3 from = walker.muzzle(shooter);
 	// Spread by how settled the aim was (Gun::spread_*), drawn here from the server's own numbers: a client
 	// predicts everything else of a shot, never this, so it cannot aim to cancel it.
 	const Gun &gun = moves().gun(shooter.weapon);
 	const double settled = CLAMP(double(shooter.shot_settle) / MAX(1.0, 2.0 * double(gun.settle_ticks)), 0.0, 1.0);
 	const double spread = (gun.spread_max + (gun.spread_min - gun.spread_max) * settled) * shot_spread;
-	Vector3 way = walker.drawn_way(from, shooter.aim);
+	Vector3 way = walker.shot_way(from, shooter.aim, shooter.deck);
 	if (way == Vector3()) {
 		way = -walker.up_at(from);
 	}
@@ -572,79 +580,65 @@ void PlanetNetServer::_resolve_shot(uint64_t p_attacker, Entity &r_attacker, dou
 		const double a = Math::TAU * _shot_random();
 		way = (way + e1 * (r * Math::cos(a)) + e2 * (r * Math::sin(a))).normalized();
 	}
-	// Fired aboard something, it goes on with that as well: straight, to whoever is aboard; over the world, that much aside.
-	double speed = gun.speed;
-	const Walker::Deck *aboard = walker.deck_of(shooter.deck);
-	const Vector3 carry = aboard != nullptr && speed > 0.0 ? Walker::deck_going(*aboard, from, 1.0 / TICK_HZ) : Vector3();
-	LocalVector<Vector3> path;
-	walker.shot_path_along(from, Walker::carried_way(way, carry, speed), m.range, path);
+	const Bend bend = walker.bend_at(from);
+	Walker::Line line;
+	Walker::line_along(bend, from, way, m.range, line);
+	const double chord = m.range / double(line.ground.size() - 1);
 	// Cut where the game puts something in its way (a tree, a boulder): it goes no further.
 	int64_t obstacle = -1;
 	Vector3 obstacle_point;
-	_shot_obstacle(path, obstacle, obstacle_point);
+	_shot_obstacle(line, obstacle, obstacle_point);
 	// Split where its instant part ends.
-	const bool flies = gun.speed > 0.0 && gun.instant < m.range;
-	LocalVector<Vector3> near;
-	LocalVector<Vector3> rest;
-	double run = 0.0;
-	near.push_back(path[0]);
-	for (uint32_t k = 0; k + 1 < path.size(); ++k) {
-		const double len = path[k].distance_to(path[k + 1]);
-		if (flies && run + len >= gun.instant && rest.is_empty()) {
-			const Vector3 cut = path[k].lerp(path[k + 1], len > 1e-9 ? (gun.instant - run) / len : 0.0);
-			near.push_back(cut);
-			rest.push_back(cut);
+	const uint32_t whole = uint32_t(gun.instant / chord);
+	const bool flies = gun.speed > 0.0 && gun.instant < m.range && whole + 1 < line.ground.size();
+	Walker::Line near = line;
+	Bullet b;
+	if (flies) {
+		const double part = gun.instant / chord - double(whole);
+		auto split = [&](const LocalVector<Vector3> &p_all, LocalVector<Vector3> &r_near, LocalVector<Vector3> &r_rest) {
+			const Vector3 cut = p_all[whole].lerp(p_all[whole + 1], part);
+			r_near.resize(whole + 1);
+			r_near.push_back(cut);
+			r_rest.push_back(cut);
+			for (uint32_t k = whole + 1; k < p_all.size(); ++k) {
+				r_rest.push_back(p_all[k]);
+			}
+		};
+		split(line.ground, near.ground, b.line.ground);
+		split(line.air, near.air, b.line.air);
+		for (uint32_t k = 0; k < b.line.ground.size(); ++k) {
+			b.along.push_back(k == 0 ? 0.0 : (double(k) - part) * chord);
 		}
-		if (rest.is_empty()) {
-			near.push_back(path[k + 1]);
-		} else {
-			rest.push_back(path[k + 1]);
-		}
-		run += len;
-	}
-	LocalVector<double> times;
-	run = 0.0;
-	for (uint32_t k = 0; k < near.size(); ++k) {
-		run += k > 0 ? near[k - 1].distance_to(near[k]) : 0.0;
-		times.push_back(speed > 0.0 ? run / speed : 0.0);
 	}
 	const uint32_t start = tick - shooter.action_ticks;
 	r_attacker.cast_start = start;
 	ShotMeet meet;
-	if (_shot_meets(near, times, shooter.deck, carry, p_attacker, r_attacker.state.type, r_attacker.team, m.range, p_at, meet) || rest.size() < 2) {
-		const Vector3 end = meet.met ? meet.point : near[near.size() - 1];
-		_send_cast(p_attacker, r_attacker, start, &end, 0.0f, carry);
+	if (_shot_meets(near, bend, nullptr, shooter.deck, p_attacker, r_attacker.state.type, r_attacker.team, m.range, p_at, meet) || !flies) {
+		const Vector3 end = meet.met ? meet.point : near.ground[near.ground.size() - 1];
+		_send_cast(p_attacker, r_attacker, start, &end, 0.0f, way);
 		_shot_done(p_attacker, shooter, start, from, meet, end, false, obstacle, obstacle_point);
 		return;
 	}
 	// In flight from where its instant part ended: everyone who sees the shooter is told, with its speed.
-	Bullet b;
 	b.shooter = p_attacker;
 	b.attack = shooter;
 	b.type = r_attacker.state.type;
 	b.team = r_attacker.team;
 	b.start = start;
 	b.from = from;
-	b.speed = speed;
+	b.speed = gun.speed;
 	b.aboard = shooter.deck;
-	b.carry = carry;
+	b.bend = bend;
 	b.obstacle = obstacle;
 	b.obstacle_point = obstacle_point;
-	double along = 0.0;
-	for (uint32_t k = 0; k < rest.size(); ++k) {
-		if (k > 0) {
-			along += rest[k - 1].distance_to(rest[k]);
-		}
-		b.path.push_back(rest[k]);
-		b.along.push_back(along);
-	}
-	_send_cast(p_attacker, r_attacker, start, &rest[0], float(speed), carry);
+	_send_cast(p_attacker, r_attacker, start, &b.line.ground[0], float(gun.speed), way);
 	bullets.push_back(b);
 }
 
 // The game's obstacles along a shot's path (shot_obstacles): the path cut at the first, its id and point; false for
 // none (the path untouched).
-bool PlanetNetServer::_shot_obstacle(LocalVector<Vector3> &r_path, int64_t &r_id, Vector3 &r_point) {
+bool PlanetNetServer::_shot_obstacle(Walker::Line &r_line, int64_t &r_id, Vector3 &r_point) {
+	LocalVector<Vector3> &r_path = r_line.ground;
 	r_id = -1;
 	if (!shot_obstacles.is_valid() || r_path.size() < 2) {
 		return false;
@@ -666,6 +660,7 @@ bool PlanetNetServer::_shot_obstacle(LocalVector<Vector3> &r_path, int64_t &r_id
 	// The chord it is in: the one nearest the point.
 	uint32_t best = 0;
 	double best_d = 1e300;
+	double best_t = 0.0;
 	for (uint32_t k = 0; k + 1 < r_path.size(); ++k) {
 		const Vector3 a = r_path[k];
 		const Vector3 ab = r_path[k + 1] - a;
@@ -674,10 +669,14 @@ bool PlanetNetServer::_shot_obstacle(LocalVector<Vector3> &r_path, int64_t &r_id
 		if (dd < best_d) {
 			best_d = dd;
 			best = k;
+			best_t = t;
 		}
 	}
+	const Vector3 beside = r_line.air[best].lerp(r_line.air[best + 1], best_t);
 	r_path.resize(best + 1);
 	r_path.push_back(point);
+	r_line.air.resize(best + 1);
+	r_line.air.push_back(beside);
 	r_id = int64_t(d["id"]);
 	r_point = point;
 	return true;
@@ -685,46 +684,30 @@ bool PlanetNetServer::_shot_obstacle(LocalVector<Vector3> &r_path, int64_t &r_id
 
 // A shot's path judged: the first of the ground or a collider (Walker::trace) and the bodies' hit zones along it --
 // each body where it was at tick `p_at` (rewound), or now (`p_at` < 0). Across sides only, as blows.
-bool PlanetNetServer::_shot_meets(const LocalVector<Vector3> &p_path, const LocalVector<double> &p_times, uint64_t p_aboard, const Vector3 &p_carry, uint64_t p_shooter, uint16_t p_type, uint8_t p_team, double p_range, double p_at, ShotMeet &r_meet) {
+bool PlanetNetServer::_shot_meets(const Walker::Line &p_line, const Bend &p_bend, const LocalVector<double> *p_times, uint64_t p_aboard, uint64_t p_shooter, uint16_t p_type, uint8_t p_team, double p_range, double p_at, ShotMeet &r_meet) {
 	r_meet = ShotMeet();
-	if (p_path.size() < 2) {
+	const uint32_t points = p_line.ground.size();
+	if (points < 2) {
 		return false;
 	}
-	// The ground and what stands on it, first; then the ships anywhere along it, each as it goes on while the bullet flies.
+	// The ground and what stands on it, and the ships anywhere along it.
 	walker.decks.clear();
-	Vector3 ground_on;
-	int ground_chord = -1;
-	const bool ground = walker.trace(p_path, ground_on, nullptr, ground_chord);
+	auto near_line = [&](const Vector3 &p_at_point, double p_within) {
+		return Geometry3D::get_closest_point_to_segment(p_at_point, p_line.ground[0], p_line.ground[points - 1]).distance_to(p_at_point) < p_within ||
+				Geometry3D::get_closest_point_to_segment(p_at_point, p_line.air[0], p_line.air[points - 1]).distance_to(p_at_point) < p_within;
+	};
 	for (const uint64_t id : deck_ids) {
 		const Entity *d = entities.getptr(id);
 		const FloatShape *shape = d != nullptr ? float_types.getptr(int(d->state.type)) : nullptr;
-		if (shape != nullptr && shape->ship &&
-				Geometry3D::get_closest_point_to_segment(d->state.position, p_path[0], p_path[p_path.size() - 1]).distance_to(d->state.position) < shape->reach + p_range * 0.05 + 20.0) {
+		if (shape != nullptr && shape->ship && near_line(d->state.position, shape->reach + p_range * 0.05 + 20.0)) {
 			_push_deck(id, *d, *shape, 0);
 		}
 	}
-	// How far along the path a point in chord k is: k and the fraction of the chord.
-	double best_along = double(p_path.size());
-	if (ground) {
-		const double len = p_path[ground_chord].distance_to(p_path[ground_chord + 1]);
-		best_along = double(ground_chord) + (len > 1e-9 ? p_path[ground_chord].distance_to(ground_on) / len : 0.0);
-		r_meet.met = true;
-		r_meet.point = ground_on;
-	}
-	for (uint32_t i = 0; i < walker.decks.size(); ++i) {
-		const Walker::Deck &d = walker.decks[i];
-		Vector3 on;
-		double along = 0.0;
-		if (walker.trace_ship(d, p_path, p_times, d.id == p_aboard ? p_carry : d.velocity, on, along) && along < best_along) {
-			best_along = along;
-			r_meet.met = true;
-			r_meet.point = on;
-			r_meet.deck = d.id;
-		}
-	}
-	const int last = MIN(int(best_along), int(p_path.size()) - 2);
-	const Vector3 mid = (p_path[0] + p_path[p_path.size() - 1]) * 0.5;
-	const double reach = p_path[0].distance_to(p_path[p_path.size() - 1]) * 0.5 + p_range * 0.05 + 10.0 + 100.0 * MAX(Math::abs(p_times[0]), Math::abs(p_times[p_times.size() - 1]));
+	// How far along it a point in chord k is: k and the fraction of the chord.
+	double best_along = 0.0;
+	r_meet.met = walker.trace_line(p_line, p_bend, p_aboard, p_times, r_meet.point, best_along, r_meet.deck);
+	const int last = MIN(int(best_along), int(points) - 2);
+	const double reach = p_range * 0.05 + 10.0 + (p_times != nullptr ? 100.0 * MAX(Math::abs((*p_times)[0]), Math::abs((*p_times)[points - 1])) : 0.0);
 	for (KeyValue<uint64_t, Entity> &T : entities) {
 		Entity &t = T.value;
 		if (T.key == p_shooter || t.health_max <= 0) {
@@ -734,7 +717,7 @@ bool PlanetNetServer::_shot_meets(const LocalVector<Vector3> &p_path, const Loca
 		if (both_players ? !player_hits : (p_team != 0 && p_team == t.team)) {
 			continue;
 		}
-		if (t.state.position.distance_squared_to(mid) > reach * reach) {
+		if (!near_line(t.state.position, reach)) {
 			continue;
 		}
 		uint64_t on = t.walk.deck;
@@ -742,12 +725,14 @@ bool PlanetNetServer::_shot_meets(const LocalVector<Vector3> &p_path, const Loca
 		const Vector3 feet = p_at >= 0.0 ? _target_at(T.key, p_at, on, berth) : t.state.position;
 		const Entity *stands = on != 0 ? entities.getptr(on) : nullptr;
 		const Vector3 up = stands != nullptr ? Basis(stands->state.rotation).get_column(1) : walker.up_at(feet);
-		// Aboard something, it goes on with that while the bullet flies.
-		const Vector3 going = stands == nullptr ? Vector3() : (on == p_aboard ? p_carry : stands->state.velocity);
+		// Aboard something, it is drawn as that is, and goes on with it while a bullet flies.
+		const Vector3 going = stands == nullptr || p_times == nullptr ? Vector3() : stands->state.velocity;
+		const Walker::Deck *under = walker.deck_of(on);
+		const LocalVector<Vector3> &path = on != 0 && (on == p_aboard || (under != nullptr && walker.drawn_apart(*under, p_aboard, p_bend))) ? p_line.air : p_line.ground;
 		const bool low = has_walker(t) && Walker::low_body(walker_state(t));
 		for (int c = 0; c <= last; ++c) {
-			const Vector3 pa = p_path[c] - going * p_times[c];
-			const Vector3 pb = p_path[c + 1] - going * p_times[c + 1];
+			const Vector3 pa = path[c] - (p_times != nullptr ? going * (*p_times)[c] : Vector3());
+			const Vector3 pb = path[c + 1] - (p_times != nullptr ? going * (*p_times)[c + 1] : Vector3());
 			const double half = pa.distance_to(pb) * 0.5 + 2.5;
 			if (feet.distance_squared_to((pa + pb) * 0.5) > half * half) {
 				continue;
@@ -809,31 +794,28 @@ void PlanetNetServer::_fly_bullets(double p_dt) {
 		Bullet &b = bullets[i];
 		const double to = b.flown + b.speed * p_dt;
 		const double total = b.along[b.along.size() - 1];
-		// This tick's stretch, as points.
-		LocalVector<Vector3> stretch;
-		for (uint32_t k = 0; k + 1 < b.path.size(); ++k) {
-			const double a0 = b.along[k];
-			const double a1 = b.along[k + 1];
-			if (a1 < b.flown || a0 > to) {
+		// This tick's stretch of it, and when it is at each point: at the stretch's end now.
+		Walker::Line stretch;
+		LocalVector<double> times;
+		auto put = [&](uint32_t k, double p_along) {
+			const double f = CLAMP((p_along - b.along[k]) / MAX(b.along[k + 1] - b.along[k], 1e-9), 0.0, 1.0);
+			stretch.ground.push_back(b.line.ground[k].lerp(b.line.ground[k + 1], f));
+			stretch.air.push_back(b.line.air[k].lerp(b.line.air[k + 1], f));
+			times.push_back((MIN(p_along, total) - MIN(to, total)) / b.speed);
+		};
+		for (uint32_t k = 0; k + 1 < b.along.size(); ++k) {
+			if (b.along[k + 1] < b.flown || b.along[k] > to) {
 				continue;
 			}
-			const double len = MAX(a1 - a0, 1e-9);
-			if (stretch.is_empty()) {
-				stretch.push_back(b.path[k].lerp(b.path[k + 1], CLAMP((b.flown - a0) / len, 0.0, 1.0)));
+			if (times.is_empty()) {
+				put(k, b.flown);
 			}
-			stretch.push_back(b.path[k].lerp(b.path[k + 1], CLAMP((to - a0) / len, 0.0, 1.0)));
-		}
-		LocalVector<double> times; // it is at the stretch's end now
-		times.resize(stretch.size());
-		double left = 0.0;
-		for (int k = int(stretch.size()) - 1; k >= 0; --k) {
-			left += k + 1 < int(stretch.size()) ? stretch[k].distance_to(stretch[k + 1]) : 0.0;
-			times[k] = -left / b.speed;
+			put(k, MIN(to, b.along[k + 1]));
 		}
 		ShotMeet meet;
-		const bool met = _shot_meets(stretch, times, b.aboard, b.carry, b.shooter, b.type, b.team, b.speed * p_dt, -1.0, meet);
+		const bool met = _shot_meets(stretch, b.bend, &times, b.aboard, b.shooter, b.type, b.team, b.speed * p_dt, -1.0, meet);
 		if (met || to >= total) {
-			const Vector3 end = met ? meet.point : b.path[b.path.size() - 1];
+			const Vector3 end = met ? meet.point : b.line.ground[b.line.ground.size() - 1];
 			Writer w;
 			w.u8(MSG_SHOT_END);
 			w.u64(b.shooter);
@@ -3311,9 +3293,8 @@ void PlanetNetServer::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("get_entity_combat", "id"), &PlanetNetServer::get_entity_combat);
 	ClassDB::bind_method(D_METHOD("set_entity_loadout", "id", "moves"), &PlanetNetServer::set_entity_loadout);
 	ClassDB::bind_method(D_METHOD("set_entity_weapon", "id", "weapon", "rounds", "stowed"), &PlanetNetServer::set_entity_weapon, DEFVAL(false));
-	ClassDB::bind_method(D_METHOD("set_bend", "ground_radius", "radius", "sea_radius", "fade_start", "fade_end"), &PlanetNetServer::set_bend);
-	ClassDB::bind_method(D_METHOD("shot_path", "from", "through", "range", "carry", "speed"), &PlanetNetServer::shot_path, DEFVAL(Vector3()), DEFVAL(0.0));
-	ClassDB::bind_method(D_METHOD("shot_speed", "from", "through", "carry", "speed"), &PlanetNetServer::shot_speed);
+	ClassDB::bind_method(D_METHOD("set_bend", "ground_radius", "radius", "sea_radius", "fade_start", "fade_end", "relief_start", "relief_end"), &PlanetNetServer::set_bend, DEFVAL(0.0), DEFVAL(0.0));
+	ClassDB::bind_method(D_METHOD("shot_path", "from", "through", "range"), &PlanetNetServer::shot_path);
 	ClassDB::bind_method(D_METHOD("get_bend"), &PlanetNetServer::get_bend);
 	ClassDB::bind_method(D_METHOD("set_shot_obstacles", "obstacles"), &PlanetNetServer::set_shot_obstacles);
 	ClassDB::bind_method(D_METHOD("get_shot_obstacles"), &PlanetNetServer::get_shot_obstacles);

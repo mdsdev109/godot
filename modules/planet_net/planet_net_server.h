@@ -328,10 +328,11 @@ private:
 	// boulders at any range, from its placement. Called once a shot with its whole path (PackedVector3Array);
 	// answers {point, id} for the first along it, or {}. The shot ends there, and its `shot` reports the id.
 	Callable shot_obstacles;
-	bool _shot_obstacle(LocalVector<Vector3> &r_path, int64_t &r_id, Vector3 &r_point);
-	// `p_times`: when the bullet is at each point of the path, s from this tick (before it: less than 0). What is aboard a ship
-	// goes on with it meanwhile, and a shot from a ship goes on with that (p_aboard, p_carry).
-	bool _shot_meets(const LocalVector<Vector3> &p_path, const LocalVector<double> &p_times, uint64_t p_aboard, const Vector3 &p_carry, uint64_t p_shooter, uint16_t p_type, uint8_t p_team, double p_range, double p_at, ShotMeet &r_meet);
+	bool _shot_obstacle(PlanetNet::Walker::Line &r_line, int64_t &r_id, Vector3 &r_point);
+	// Along a shot's line as its shooter sees it (`p_bend`, aboard `p_aboard`), each thing where it is drawn to them. `p_times`: when
+	// a bullet in flight is at each point, s from this tick (before it: less than 0), what is aboard a ship going on with it
+	// meanwhile; null, all at once.
+	bool _shot_meets(const PlanetNet::Walker::Line &p_line, const PlanetNet::Bend &p_bend, const LocalVector<double> *p_times, uint64_t p_aboard, uint64_t p_shooter, uint16_t p_type, uint8_t p_team, double p_range, double p_at, ShotMeet &r_meet);
 	void _shot_done(uint64_t p_shooter, const PlanetNet::WalkerState &p_attack, uint32_t p_start, const Vector3 &p_from, const ShotMeet &p_meet, const Vector3 &p_end, bool p_flown, int64_t p_obstacle = -1, const Vector3 &p_obstacle_point = Vector3());
 	// Bullets in flight (Gun::speed, Gun::instant): the rest of a shot past its instant part, moved each tick.
 	struct Bullet {
@@ -341,12 +342,12 @@ private:
 		uint8_t team = 0;
 		uint32_t start = 0; // the tick it was fired
 		Vector3 from;
-		LocalVector<Vector3> path; // true points, from where the instant part ended
-		LocalVector<double> along; // metres along it to each point
+		PlanetNet::Walker::Line line; // from where the instant part ended, as its shooter saw it when it was fired
+		PlanetNet::Bend bend;
+		LocalVector<double> along; // metres along it, as seen, to each point
 		double flown = 0.0; // metres along it so far
 		double speed = 0.0;
-		uint64_t aboard = 0; // what its shooter was aboard, and how fast that went
-		Vector3 carry;
+		uint64_t aboard = 0; // what its shooter was aboard
 		int64_t obstacle = -1; // what the game put at its path's end (shot_obstacles), -1 none
 		Vector3 obstacle_point;
 	};
@@ -355,7 +356,7 @@ private:
 	double _shot_random();
 	uint64_t shot_rng = 0;
 	double shot_spread = 1.0;
-	void _send_cast(uint64_t p_caster, const Entity &p_entity, uint32_t p_start, const Vector3 *p_end = nullptr, float p_speed = 0.0f, const Vector3 &p_carry = Vector3());
+	void _send_cast(uint64_t p_caster, const Entity &p_entity, uint32_t p_start, const Vector3 *p_end = nullptr, float p_speed = 0.0f, const Vector3 &p_way = Vector3());
 	void _send_health(const Entity &p_entity);
 	void _send_welcome(int p_peer, uint64_t p_entity, const Transform3D *p_carry = nullptr);
 	static PlanetNet::WalkerInput _input_for(const Client &p_client, uint32_t p_tick, const PlanetNet::WalkerInput &p_input);
@@ -755,12 +756,10 @@ public:
 	}
 	// The bend shots take on a planet drawn flattened (PlanetNet::Walker::bend_at; planet-demo docs/SHOOTER.md):
 	// the game's flattening, which clients draw with. ground_radius 0: straight.
-	void set_bend(double p_ground_radius, double p_radius, double p_sea_radius, double p_fade_start, double p_fade_end) {
-		walker.set_bend(p_ground_radius, p_radius, p_sea_radius, p_fade_start, p_fade_end);
+	void set_bend(double p_ground_radius, double p_radius, double p_sea_radius, double p_fade_start, double p_fade_end, double p_relief_start, double p_relief_end) {
+		walker.set_bend(p_ground_radius, p_radius, p_sea_radius, p_fade_start, p_fade_end, p_relief_start, p_relief_end);
 	}
-	// `carry`, how fast what the shooter is aboard goes, and the gun's `speed`: a shot goes on with it as well.
-	PackedVector3Array shot_path(const Vector3 &p_from, const Vector3 &p_through, double p_range, const Vector3 &p_carry, double p_speed) const { return walker.shot_path_points(p_from, p_through, p_range, p_carry, p_speed); }
-	double shot_speed(const Vector3 &p_from, const Vector3 &p_through, const Vector3 &p_carry, double p_speed) const { return walker.shot_speed(p_from, p_through, p_carry, p_speed); }
+	PackedVector3Array shot_path(const Vector3 &p_from, const Vector3 &p_through, double p_range) const { return walker.shot_path_points(p_from, p_through, p_range); }
 	Dictionary get_bend() const { return walker.bend_info(); }
 	// How much of a gun's spread a shot gets (1, as the game has it); 0 for a check that needs a shot exactly
 	// where it was aimed.
