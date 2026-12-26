@@ -1227,7 +1227,7 @@ struct Walker {
 		if (p_state.deck != 0 && p_state.deck == p_deck) {
 			const Deck *d = deck_of(p_deck);
 			if (d != nullptr) {
-				return _deck_walker(*d).swing_reaches(_in_deck(p_state, *d), p_berth, p_radius);
+				return _deck_walker(*d).swing_reaches(_in_deck(p_state, d->xf), p_berth, p_radius);
 			}
 		}
 		return swing_reaches(p_state, p_feet, p_radius);
@@ -2228,14 +2228,17 @@ private:
 		return w;
 	}
 
-	// A state aboard as its deck's walker has it.
-	static WalkerState _in_deck(const WalkerState &p_state, const Deck &p_deck) {
-		const Transform3D into = p_deck.xf.affine_inverse(); // a rotation and a place: exact enough for bodies and aims
+	// A state aboard as its deck's walker has it. `p_xf` the deck's frame when the state was: where it looks and aims are
+	// the world's, and turn with the deck only by being taken out of the frame they were put in.
+	static WalkerState _in_deck(const WalkerState &p_state, const Transform3D &p_xf) {
+		const Transform3D into = p_xf.affine_inverse(); // a rotation and a place: exact enough for bodies and aims
 		WalkerState s = p_state;
 		s.deck = 0;
 		s.position = p_state.berth;
 		s.velocity = p_state.drift;
-		s.rotation = into.basis.get_rotation_quaternion() * p_state.rotation;
+		Vector3 way = into.basis.xform(p_state.rotation.xform(Vector3(0, 0, -1)));
+		way.y = 0.0;
+		s.rotation = way.length_squared() > 1e-8 ? facing_rotation(way.normalized(), Vector3(0, 1, 0)) : Quaternion();
 		s.aim = into.xform(p_state.aim);
 		s.sea = s.sea_to;
 		return s;
@@ -2282,7 +2285,7 @@ private:
 		Walker &w = _deck_walker(*deck);
 		WalkerInput in = p_input;
 		in.aim = deck->xf.basis.xform_inv(in.aim);
-		WalkerState s = _in_deck(p_state, *deck);
+		WalkerState s = _in_deck(p_state, deck->was);
 		const Vector3 oar = deck->helm;
 		const uint16_t pressed = p_input.buttons & ~p_state.latch;
 		WalkerState out;

@@ -1851,7 +1851,11 @@ void PlanetNetServer::_push_deck(uint64_t p_id, const Entity &p_deck, const Floa
 	d.space = p_shape.space;
 	d.mask = p_shape.mask;
 	d.bounds = p_shape.bounds;
-	Walker::deck_was(d, p_deck.spin, walker.up_at(p_deck.state.position), 1.0 / TICK_HZ);
+	if (p_deck.was_tick == tick && tick != 0) {
+		d.was = p_shape.deck_xf(p_deck.was_position, p_deck.was_rotation);
+	} else {
+		Walker::deck_was(d, p_deck.spin, walker.up_at(p_deck.state.position), 1.0 / TICK_HZ);
+	}
 	const bool held = p_deck.stick_until >= tick;
 	d.taken = held && p_deck.helmsman != p_self;
 	walker.decks.push_back(d);
@@ -2172,6 +2176,9 @@ void PlanetNetServer::_step_floats(double p_dt) {
 	for (const Vessel &v : stepped) {
 		Entity *e = entities.getptr(v.id);
 		if (e != nullptr) {
+			e->was_position = e->state.position;
+			e->was_rotation = e->state.rotation;
+			e->was_tick = tick;
 			_store_vessel(*e, v);
 		}
 	}

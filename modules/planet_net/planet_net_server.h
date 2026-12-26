@@ -209,6 +209,10 @@ private:
 		Vector3 stick;
 		uint32_t stick_until = 0;
 		double knock = 0.0; // m/s it met something at, its last tick
+		// Where a vessel was a tick before `was_tick`: what goes with whoever is aboard went from there.
+		Vector3 was_position;
+		Quaternion was_rotation;
+		uint32_t was_tick = 0;
 		Vector3 shove;
 		uint32_t mirror_tick = 0; // the tick a mirror's state is from
 		uint8_t deck_gone = 0; // ticks what this walker stood on has not been here

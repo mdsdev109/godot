@@ -230,6 +230,9 @@ private:
 	void _push_deck(uint64_t p_id, const PlanetNet::FloatShape &p_shape, const Vector3 &p_position, const Quaternion &p_rotation, const Vector3 &p_velocity, double p_spin, bool p_taken, LocalVector<PlanetNet::Walker::Deck> &r_decks) const;
 	bool _deck_under(const PlanetNet::EntityState &p_who, PlanetNet::EntityState &r_deck) const;
 	bool _drawn_deck(uint64_t p_id, Transform3D &r_xf) const;
+	bool _drawn_ship(uint64_t p_id, Transform3D &r_xf) const;
+	// Something the server said happened at a place, at a tick: aboard a ship, there on it as it is drawn.
+	Vector3 _drawn_point(const Vector3 &p_point, uint32_t p_tick) const;
 	Vector3 _drawn_at(const PlanetNet::WalkerState &p_state, double p_tick) const;
 	bool teleport_restart = false;
 	uint32_t last_confirmed_tick = 0;
@@ -490,6 +493,9 @@ public:
 	// What another entity stands on that moves (0: nothing), and where on it, as drawn.
 	int64_t get_entity_deck(int64_t p_id) const;
 	Vector3 get_entity_berth(int64_t p_id) const;
+	// Which way is up for whoever is aboard a ship -- its floor's -- as drawn; the world's for anyone else.
+	Vector3 get_predicted_up() const;
+	Vector3 get_entity_up(int64_t p_id) const;
 	// Where to say one aims for what is at `p_point` on the screen, as an offset from the predicted player: aboard, with
 	// `p_aboard` the point is the ship's -- a shipmate, a wall -- and goes with it from the moment drawn to the tick.
 	Vector3 aim_at(const Vector3 &p_point, bool p_aboard) const;
@@ -511,6 +517,10 @@ public:
 	// turns its camera heading into input yaw with this: atan2(heading . (reference x up), heading .
 	// reference).
 	Vector3 get_predicted_reference() const {
+		Transform3D ship;
+		if (_drawn_ship(predicted.deck, ship)) {
+			return ship.basis.xform(predicted.reference); // its floor's own, as the game sees it
+		}
 		const PlanetNet::Walker::Deck *d = predicted.deck != 0 ? walker.deck_of(predicted.deck) : nullptr;
 		return PlanetNet::Walker::transport(d != nullptr ? d->xf.basis.xform(predicted.reference) : predicted.reference, walker.up_at(predicted.position));
 	}
