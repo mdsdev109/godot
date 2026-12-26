@@ -40,7 +40,7 @@
 
 #include "planet_net_link.h"
 #include "planet_net_protocol.h"
-#include "planet_float.h"
+#include "planet_vessel.h"
 #include "planet_net_walker.h"
 
 #include "core/object/ref_counted.h"
@@ -145,6 +145,8 @@ private:
 		// Connected ahead of a switch from another server (docs/SERVER_MESH.md): welcomed with no entity,
 		// its inputs kept, until its player is handed here (import_entities) and bound to it.
 		bool standby = false;
+		// The vessels it was sent exactly in its last snapshot (_send_snapshot): it predicts these.
+		LocalVector<uint64_t> vessels;
 	};
 
 	struct Entity {
@@ -185,6 +187,9 @@ private:
 		uint8_t awareness = 0;
 		Vector3 history[HISTORY_TICKS];
 		uint32_t history_tick[HISTORY_TICKS] = {};
+		// What it stood on that moves, and where on it (0: nothing): what a blow on it is judged by (_target_at).
+		uint64_t history_deck[HISTORY_TICKS] = {};
+		Vector3 history_berth[HISTORY_TICKS];
 		// Another server's, shown here (docs/SERVER_MESH.md): never stepped, struck or saved -- its owner
 		// sends its state (import_entities with mirror), and a blow on it is the owner's to judge
 		// (mirror_struck).
@@ -201,8 +206,9 @@ private:
 		double level = NAN;
 		uint8_t still = 0;
 		uint64_t helmsman = 0;
-		Vector2 stick;
+		Vector3 stick;
 		uint32_t stick_until = 0;
+		double knock = 0.0; // m/s it met something at, its last tick
 		Vector3 shove;
 		uint32_t mirror_tick = 0; // the tick a mirror's state is from
 		uint8_t deck_gone = 0; // ticks what this walker stood on has not been here
@@ -265,6 +271,28 @@ private:
 	static constexpr uint8_t DECK_WAIT = 30; // ticks a walker waits for a raft handed over apart from it
 	void _shove_floats(double p_dt);
 	void _gather_decks(const PlanetNet::EntityState &p_near, uint64_t p_self);
+	void _push_deck(uint64_t p_id, const Entity &p_deck, const PlanetNet::FloatShape &p_shape, uint64_t p_self);
+	// The entities with a deck, found once a tick.
+	LocalVector<uint64_t> deck_ids;
+	void _find_decks();
+	// The solid bodies as a tick starts, and those near one about to be stepped (Walker::add_body), after its decks.
+	struct Solid {
+		uint64_t id = 0;
+		Vector3 feet;
+		double radius = 0.0;
+		uint64_t deck = 0;
+		Vector3 berth;
+	};
+	void _add_bodies(const LocalVector<Solid> &p_solids, const Entity &p_who, uint64_t p_self);
+	static constexpr double VESSEL_NEAR = 450.0; // m a client is sent a vessel exactly within, and predicts it
+	static constexpr int VESSELS_SENT = 4;
+	static PlanetNet::Vessel _vessel_of(uint64_t p_id, const Entity &p_entity);
+	static void _store_vessel(Entity &r_entity, const PlanetNet::Vessel &p_vessel);
+	void _take_stick(uint64_t p_deck, uint64_t p_helmsman, const PlanetNet::WalkerInput &p_input);
+	void _follow_decks();
+	// Where a target was on an attacker's screen: its place in the world, and what it stood on with its place there.
+	Vector3 _target_at(uint64_t p_id, double p_tick, uint64_t &r_deck, Vector3 &r_berth) const;
+	void _catch_up_vessels(const LocalVector<uint64_t> &p_ids, uint32_t p_from);
 	void _interest_regions(const Vector3 &p_centre, HashSet<uint32_t> &r_regions) const;
 	void _send_snapshot(int p_peer, Client &r_client);
 	void _record_history(Entity &r_entity);
@@ -567,6 +595,15 @@ public:
 		const Client *c = e != nullptr ? clients.getptr(e->owner_peer) : nullptr;
 		return c != nullptr ? c->last_input.move : Vector2();
 	}
+	// Where one stands on what it is aboard, in that one's frame.
+	Vector3 get_entity_berth(int64_t p_id) const {
+		const Entity *e = entities.getptr(uint64_t(p_id));
+		return e != nullptr ? e->walk.berth : Vector3();
+	}
+	// A player or an NPC put aboard a vessel, at a place on it.
+	void put_aboard(int64_t p_id, int64_t p_vessel, const Vector3 &p_berth);
+	// A vessel as it is: {helmsman, stick (right, ahead, up), velocity, spin, knock}, or {}.
+	Dictionary get_vessel(int64_t p_id) const;
 	PackedInt64Array get_deck_riders(int64_t p_id) const;
 
 	static constexpr int TEAM_PLAYERS = 1;

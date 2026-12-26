@@ -60,7 +60,7 @@ constexpr int CHANNEL_STATE = 1;
 constexpr int CHANNEL_WORLD = 2;
 constexpr int CHANNEL_COUNT = 3;
 
-constexpr uint16_t PROTOCOL_VERSION = 31; // 31: the sea carries what is in it, guns are used in it (the same wire, another walker)
+constexpr uint16_t PROTOCOL_VERSION = 32; // 31: the sea carries what is in it, guns are used in it (the same wire, another walker)
 
 enum MessageType : uint8_t {
 	MSG_HELLO = 1, // client -> server: u16 version, u8 flags (HelloFlags), u16 n, n bytes of player key
@@ -145,7 +145,9 @@ constexpr uint32_t MAX_BASELINE_AGE = 60;
 struct EntityState {
 	uint64_t id = 0;
 	uint16_t type = 0;
-	// The frame the position is in. 0 is the planet's body-fixed frame; ships will be frames later.
+	// The frame the position, the rotation and the velocity are in, on the wire: 0 the world's, else a vessel's, by its
+	// entity (planet-demo docs/SHIPS.md) -- somebody aboard, where they stand on it. A server holds everything in the
+	// world's, and a rider's place aboard in its walker (WalkerState::berth).
 	uint64_t frame = 0;
 	Vector3 position;
 	Quaternion rotation;
@@ -288,8 +290,9 @@ struct Wire {
 		Wire w;
 		w.type = p_state.type;
 		w.frame = p_state.frame;
-		w.region = p_regions.key_of(p_state.position);
-		const Vector3 d = p_state.position - p_regions.centre(w.region);
+		// In a frame, the position is that frame's already: metres from its origin.
+		w.region = w.frame != 0 ? 0 : p_regions.key_of(p_state.position);
+		const Vector3 d = w.frame != 0 ? p_state.position : p_state.position - p_regions.centre(w.region);
 		w.offset[0] = float(d.x);
 		w.offset[1] = float(d.y);
 		w.offset[2] = float(d.z);
@@ -308,7 +311,10 @@ struct Wire {
 		s.id = p_id;
 		s.type = type;
 		s.frame = frame;
-		s.position = p_regions.centre(region) + Vector3(offset[0], offset[1], offset[2]);
+		s.position = Vector3(offset[0], offset[1], offset[2]);
+		if (frame == 0) {
+			s.position = p_regions.centre(region) + s.position;
+		}
 		s.rotation = unpack_rotation(rotation);
 		s.velocity = Vector3(Math::half_to_float(velocity[0]), Math::half_to_float(velocity[1]), Math::half_to_float(velocity[2]));
 		s.pose = pose;

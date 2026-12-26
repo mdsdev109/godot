@@ -345,10 +345,12 @@ constexpr uint16_t POSE_ABOARD = 1u << 3;
 constexpr int POSE_AWARE_SHIFT = 13;
 // A walker carried from one zone's frame into the next's by a rigid transform (planet-demo
 // docs/SYSTEM_WORLD.md, "Zone moves"): its place and its aimed point moved, every direction it keeps turned.
-inline WalkerState carry_state(const WalkerState &p_state, const Transform3D &p_carry) {
+// `p_with_deck`: what it stands on goes with it (planet-demo docs/SHIPS.md), and its place there is the same.
+inline WalkerState carry_state(const WalkerState &p_state, const Transform3D &p_carry, bool p_with_deck = false) {
 	const Basis turn = p_carry.basis.orthonormalized();
 	WalkerState s = p_state;
-	if (s.deck != 0) {
+	const Vector3 aboard_reference = s.reference;
+	if (s.deck != 0 && !p_with_deck) {
 		// What it stood on stays in the zone it left.
 		s.reference = Vector3(); // a fresh one (transport)
 		s.deck = 0;
@@ -357,8 +359,8 @@ inline WalkerState carry_state(const WalkerState &p_state, const Transform3D &p_
 	s.position = p_carry.xform(s.position);
 	s.velocity = turn.xform(s.velocity);
 	s.rotation = (turn.get_quaternion() * s.rotation).normalized();
-	s.reference = turn.xform(s.reference);
-	s.normal = turn.xform(s.normal);
+	s.reference = s.deck != 0 ? aboard_reference : turn.xform(s.reference); // aboard, the deck's own
+	s.normal = s.deck != 0 ? s.normal : turn.xform(s.normal);
 	if (s.aim != Vector3()) {
 		s.aim = p_carry.xform(s.aim);
 	}
@@ -545,7 +547,18 @@ struct Walker {
 		double half_x = 1.0;
 		double half_z = 1.0;
 		bool taken = false; // someone else is at its oar
+		Vector3 helm; // where its oar, its wheel, is worked from
+		// A ship (planet-demo docs/SHIPS.md): its floors and walls are a physics space of its own, in its frame.
+		RID space;
+		uint32_t mask = UINT32_MAX;
+		AABB bounds; // of all that is solid of it
+		Transform3D was; // its frame a tick ago
+		bool ship() const { return space.is_valid(); }
 	};
+	// `r_deck` a tick ago, going as it goes now.
+	static void deck_was(Deck &r_deck, double p_spin, const Vector3 &p_up, double p_dt) {
+		r_deck.was = Transform3D(Basis(p_up, -p_spin * p_dt) * r_deck.xf.basis, r_deck.xf.origin - r_deck.velocity * p_dt);
+	}
 	LocalVector<Deck> decks;
 	const Deck *deck_of(uint64_t p_id) const {
 		for (uint32_t i = 0; i < decks.size(); ++i) {
@@ -562,6 +575,9 @@ struct Walker {
 	static constexpr double HELM_REACH = 1.8; // m from the oar it is taken from
 	static constexpr double BOARD_FROM_WATER = 2.0; // m over the feet a deck is climbed onto, swimming
 	static constexpr double BOARD_FROM_LAND = 1.1; // and wading or on a shore
+	static constexpr double DECK_ROOM = 2.5; // m past a ship's bounds a jump inside its frame may go
+	// It slides along a wall it walks into, rather than being stopped by it: aboard, where nothing is climbed.
+	bool slides = false;
 
 	// Down.
 	Vector3 gravity_centre;
@@ -581,6 +597,24 @@ struct Walker {
 	// cylinder BODY_HEIGHT tall round each.
 	LocalVector<Vector3> body_feet;
 	LocalVector<double> body_radii;
+	// For each, what it stands on that moves (0: nothing) and its place there, by which one aboard the same meets it:
+	// where that is in the world is the deck's business (add_body).
+	LocalVector<uint64_t> body_decks;
+	LocalVector<Vector3> body_berths;
+	void clear_bodies() {
+		body_feet.clear();
+		body_radii.clear();
+		body_decks.clear();
+		body_berths.clear();
+	}
+	// After the decks are set. `p_feet` its place in the world, for one whose deck is not here.
+	void add_body(const Vector3 &p_feet, double p_radius, uint64_t p_deck = 0, const Vector3 &p_berth = Vector3()) {
+		const Deck *d = p_deck != 0 ? deck_of(p_deck) : nullptr;
+		body_feet.push_back(d != nullptr ? d->xf.xform(p_berth) : p_feet);
+		body_radii.push_back(p_radius);
+		body_decks.push_back(d != nullptr ? p_deck : 0);
+		body_berths.push_back(p_berth);
+	}
 	static constexpr double BODY_HEIGHT = 1.8;
 	static constexpr double CLIMB_STEP = 0.3; // m: what stands out of a face no more than this, a climber steps onto
 	static constexpr double UNDERSIDE_WALL_REACH = 0.6; // a wall this near behind, on an underside, is the one climbed
@@ -734,16 +768,20 @@ struct Walker {
 	}
 
 	bool physics_cast(const Vector3 &p_from, const Vector3 &p_to, Vector3 &r_on, Vector3 *r_normal = nullptr) const {
-		if (!space.is_valid() || PhysicsServer3D::get_singleton() == nullptr) {
+		return space_cast(space, collision_mask, exclude, p_from, p_to, r_on, r_normal);
+	}
+
+	static bool space_cast(const RID &p_space, uint32_t p_mask, const HashSet<RID> &p_exclude, const Vector3 &p_from, const Vector3 &p_to, Vector3 &r_on, Vector3 *r_normal = nullptr) {
+		if (!p_space.is_valid() || PhysicsServer3D::get_singleton() == nullptr) {
 			return false;
 		}
-		PhysicsDirectSpaceState3D *state = PhysicsServer3D::get_singleton()->space_get_direct_state(space);
+		PhysicsDirectSpaceState3D *state = PhysicsServer3D::get_singleton()->space_get_direct_state(p_space);
 		if (state == nullptr) {
 			return false;
 		}
 		PS3DT::RayParameters params;
-		params.exclude = exclude;
-		params.collision_mask = collision_mask;
+		params.exclude = p_exclude;
+		params.collision_mask = p_mask;
 		params.hit_from_inside = false;
 		params.hit_back_faces = true;
 		PS3DT::RayResult result;
@@ -770,8 +808,64 @@ struct Walker {
 		return false;
 	}
 
+	// The nearest ship's floor or wall met going from a to b, the ray taken into each one's frame.
+	bool ship_cast(const Vector3 &p_from, const Vector3 &p_to, Vector3 &r_on, Vector3 *r_normal = nullptr) const {
+		bool met = false;
+		double best = 0.0;
+		for (uint32_t i = 0; i < decks.size(); ++i) {
+			const Deck &d = decks[i];
+			if (!d.ship()) {
+				continue;
+			}
+			const Vector3 a = d.xf.xform_inv(p_from);
+			const Vector3 b = d.xf.xform_inv(p_to);
+			const AABB box = d.bounds.grow(0.1);
+			if (!box.has_point(a) && !box.has_point(b) && !box.intersects_segment(a, b)) {
+				continue;
+			}
+			Vector3 on;
+			Vector3 n;
+			if (!space_cast(d.space, d.mask, HashSet<RID>(), a, b, on, &n)) {
+				continue;
+			}
+			const double far = on.distance_squared_to(a);
+			if (!met || far < best) {
+				met = true;
+				best = far;
+				r_on = d.xf.xform(on);
+				if (r_normal != nullptr) {
+					*r_normal = d.xf.basis.xform(n);
+				}
+			}
+		}
+		return met;
+	}
+
+	// Whether a point is on a ship's floor or wall, to a few centimetres.
+	bool on_ship(const Vector3 &p_point) const {
+		for (uint32_t i = 0; i < decks.size(); ++i) {
+			const Deck &d = decks[i];
+			if (!d.ship()) {
+				continue;
+			}
+			const Vector3 at = d.xf.xform_inv(p_point);
+			if (!d.bounds.grow(0.1).has_point(at)) {
+				continue;
+			}
+			for (int k = 0; k < 6; ++k) {
+				Vector3 way;
+				way[k / 2] = (k & 1) ? -0.04 : 0.04;
+				Vector3 on;
+				if (space_cast(d.space, d.mask, HashSet<RID>(), at + way, at - way, on)) {
+					return true;
+				}
+			}
+		}
+		return false;
+	}
+
 	// (tangents() is below; the compiler sees the whole struct.)
-	// The first surface met going from a to b: the nearer of the analytic ground and the colliders.
+	// The first surface met going from a to b: the nearer of the analytic ground, the colliders and the ships.
 	// r_normal, if asked for, is the face's own normal where a collider was hit, and zero where the
 	// analytic ground was (which has none to hand; see surface_normal()).
 	bool cast(const Vector3 &p_from, const Vector3 &p_to, Vector3 &r_on, Vector3 *r_normal = nullptr) const {
@@ -779,7 +873,16 @@ struct Walker {
 		Vector3 b;
 		Vector3 nb;
 		const bool ha = analytic_cast(p_from, p_to, a);
-		const bool hb = physics_cast(p_from, p_to, b, &nb);
+		bool hb = physics_cast(p_from, p_to, b, &nb);
+		if (!decks.is_empty()) {
+			Vector3 c;
+			Vector3 nc;
+			if (ship_cast(p_from, p_to, c, &nc) && (!hb || c.distance_squared_to(p_from) < b.distance_squared_to(p_from))) {
+				hb = true;
+				b = c;
+				nb = nc;
+			}
+		}
 		const bool use_b = hb && (!ha || b.distance_squared_to(p_from) < a.distance_squared_to(p_from));
 		if (use_b) {
 			r_on = b;
@@ -838,8 +941,7 @@ struct Walker {
 
 	// Whether the ground at a point can be climbed. Materials and objects that cannot will answer here.
 	bool climbable(const Vector3 &p_point) const {
-		(void)p_point;
-		return can_climb;
+		return can_climb && !on_ship(p_point);
 	}
 
 	// Local north, or any tangent where north is undefined. Only used to start a reference.
@@ -1116,6 +1218,19 @@ struct Walker {
 		}
 		const Vector3 from = m.shape == SHAPE_AREA ? p_state.aim + up * aim_lift : p_state.position + up * body_middle;
 		return sees(from, p_feet + up_at(p_feet) * body_middle, p_radius + 0.3);
+	}
+
+	// The same of a body standing on something that moves (`p_deck`, and its place there): aboard the one the blow is
+	// struck on, judged in its frame, where how it goes and where anyone thinks it is do not come into it. The decks
+	// near are set.
+	bool swing_reaches_aboard(const WalkerState &p_state, uint64_t p_deck, const Vector3 &p_berth, const Vector3 &p_feet, double p_radius) const {
+		if (p_state.deck != 0 && p_state.deck == p_deck) {
+			const Deck *d = deck_of(p_deck);
+			if (d != nullptr) {
+				return _deck_walker(*d).swing_reaches(_in_deck(p_state, *d), p_berth, p_radius);
+			}
+		}
+		return swing_reaches(p_state, p_feet, p_radius);
 	}
 
 	// Where an aimed move lands, as an offset from the caster: `p_aim` kept within the move's range (its
@@ -2082,38 +2197,40 @@ private:
 		r_out.velocity = p_deck.velocity;
 	}
 
-	// A tick aboard: the walker's own step, in the deck's frame.
-	WalkerState _aboard(const WalkerState &p_state, const WalkerInput &p_input, double p_dt) const {
-		const Deck *deck = deck_of(p_state.deck);
-		if (deck == nullptr) {
-			return p_state; // not here yet: held as it is (the server lets it go when it is gone)
-		}
+	// This walker's own for one aboard `p_deck`: its floor the deck, its down the deck's, the others aboard where they
+	// stand on it.
+	Walker &_deck_walker(const Deck &p_deck) const {
 		if (deck_walker == nullptr) {
 			deck_walker = memnew(Walker);
 		}
 		Walker &w = *deck_walker;
 		w.use_terrain = false;
-		w.on_box = true;
-		w.box_x = deck->half_x;
-		w.box_z = deck->half_z;
+		w.on_box = !p_deck.ship();
+		w.box_x = p_deck.half_x;
+		w.box_z = p_deck.half_z;
+		w.space = p_deck.space;
+		w.collision_mask = p_deck.mask;
+		w.slides = p_deck.ship();
 		w.uniform_down = Vector3(0, -1, 0);
 		w.speed = speed;
 		w.sprint_speed = sprint_speed;
 		w.crouch_speed = crouch_speed;
-		w.gravity = gravity;
+		w.gravity = gravity > 0.0 ? gravity : 20.0; // where there is none outside, a ship makes its own
 		w.jump_speed = jump_speed;
 		w.can_climb = false;
 		w.stamina_max = stamina_max;
 		w.buffer_ticks = buffer_ticks;
-		w.body_feet.clear();
-		w.body_radii.clear();
-		const Transform3D into = deck->xf.affine_inverse(); // a rotation and a place: exact enough for bodies and aims
+		w.clear_bodies();
 		for (uint32_t i = 0; i < body_feet.size(); ++i) {
-			w.body_feet.push_back(into.xform(body_feet[i]));
-			w.body_radii.push_back(body_radii[i]);
+			const bool with = i < body_decks.size() && body_decks[i] == p_deck.id;
+			w.add_body(with ? body_berths[i] : p_deck.xf.xform_inv(body_feet[i]), body_radii[i]);
 		}
-		WalkerInput in = p_input;
-		in.aim = into.basis.xform(in.aim);
+		return w;
+	}
+
+	// A state aboard as its deck's walker has it.
+	static WalkerState _in_deck(const WalkerState &p_state, const Deck &p_deck) {
+		const Transform3D into = p_deck.xf.affine_inverse(); // a rotation and a place: exact enough for bodies and aims
 		WalkerState s = p_state;
 		s.deck = 0;
 		s.position = p_state.berth;
@@ -2121,11 +2238,56 @@ private:
 		s.rotation = into.basis.get_rotation_quaternion() * p_state.rotation;
 		s.aim = into.xform(p_state.aim);
 		s.sea = s.sea_to;
-		const Vector3 oar(0.0, 0.0, deck->half_z - 0.45);
+		return s;
+	}
+
+	// The first of the world -- its ground, its colliders, no ship -- going from a to b.
+	bool _world_cast(const Vector3 &p_from, const Vector3 &p_to, Vector3 &r_on, Vector3 &r_normal) const {
+		Vector3 a;
+		Vector3 b;
+		const bool ha = analytic_cast(p_from, p_to, a);
+		const bool hb = physics_cast(p_from, p_to, b, &r_normal);
+		if (hb && (!ha || b.distance_squared_to(p_from) < a.distance_squared_to(p_from))) {
+			r_on = b;
+			return true;
+		}
+		r_on = a;
+		r_normal = up_at(a);
+		return ha;
+	}
+
+	// Off a ship, and on the world's ground where that is a step away or less.
+	void _off_ship(WalkerState &r_out, const Deck &p_deck) const {
+		_leave_deck(r_out, p_deck);
+		const Vector3 up = up_at(r_out.position);
+		r_out.reference = transport(r_out.reference, up);
+		if (r_out.velocity.dot(up) > 1.0) {
+			return; // a jump
+		}
+		Vector3 on;
+		Vector3 n;
+		if (_world_cast(r_out.position + up * 1.2, r_out.position - up * (step_height + 0.15), on, n) && n.dot(up) >= COS_WALK) {
+			r_out.position = on;
+			r_out.mode = MODE_GROUND;
+			r_out.velocity -= up * r_out.velocity.dot(up);
+		}
+	}
+
+	// A tick aboard: the walker's own step, in the deck's frame.
+	WalkerState _aboard(const WalkerState &p_state, const WalkerInput &p_input, double p_dt) const {
+		const Deck *deck = deck_of(p_state.deck);
+		if (deck == nullptr) {
+			return p_state; // not here yet: held as it is (the server lets it go when it is gone)
+		}
+		Walker &w = _deck_walker(*deck);
+		WalkerInput in = p_input;
+		in.aim = deck->xf.basis.xform_inv(in.aim);
+		WalkerState s = _in_deck(p_state, *deck);
+		const Vector3 oar = deck->helm;
 		const uint16_t pressed = p_input.buttons & ~p_state.latch;
 		WalkerState out;
 		if (s.flags & FLAG_HELM) {
-			// At the oar: still, facing the way it goes, until it lets go or is struck.
+			// At the oar, the wheel: still, facing the way it goes, until it lets go or is struck.
 			const Vector3 step = oar - s.position;
 			const double reach = 2.5 * p_dt;
 			WalkerInput still;
@@ -2135,7 +2297,9 @@ private:
 			out.position = step.length() <= reach ? oar : s.position + step.normalized() * reach;
 			out.velocity = Vector3();
 			out.rotation = Quaternion();
-			if ((pressed & (BUTTON_USE | BUTTON_JUMP | BUTTON_DODGE | BUTTON_DROP)) || out.action != ACTION_NONE || deck->taken) {
+			// A ship rises by jump: only the key that took its wheel lets go of it.
+			const uint16_t lets_go = deck->ship() ? uint16_t(BUTTON_USE) : uint16_t(BUTTON_USE | BUTTON_JUMP | BUTTON_DODGE | BUTTON_DROP);
+			if ((pressed & lets_go) || out.action != ACTION_NONE || deck->taken) {
 				out.flags &= ~FLAG_HELM;
 			}
 		} else {
@@ -2149,6 +2313,30 @@ private:
 		out.drift = out.velocity;
 		out.rotation = deck->xf.basis.get_rotation_quaternion() * out.rotation;
 		out.aim = deck->xf.xform(out.aim);
+		if (deck->ship()) {
+			bool off = false;
+			if (out.mode != MODE_GROUND) {
+				// In the air it is the ship's as long as there is some of the ship below it.
+				Vector3 below;
+				off = !deck->bounds.grow(DECK_ROOM).has_point(out.berth) ||
+						!w.physics_cast(out.berth + Vector3(0, 0.3, 0), Vector3(out.berth.x, MIN(deck->bounds.position.y, out.berth.y) - 0.2, out.berth.z), below);
+			} else if (!(out.flags & FLAG_HELM)) {
+				// On a floor of it the world's ground comes up through: the foot of a ramp in a slope.
+				const Vector3 feet = deck->xf.xform(out.berth);
+				const Vector3 up = up_at(feet);
+				Vector3 on;
+				Vector3 n;
+				off = (use_terrain && inside(feet + up * 0.1)) ||
+						(physics_cast(feet + up * 1.2, feet + up * 0.1, on, &n) && n.dot(up) >= COS_WALK);
+			}
+			if (off) {
+				_off_ship(out, *deck);
+				return out;
+			}
+			out.position = deck->xf.xform(out.berth);
+			out.velocity = deck->xf.basis.xform(out.drift) + deck->velocity;
+			return out;
+		}
 		const bool over = Math::abs(out.berth.x) <= deck->half_x && Math::abs(out.berth.z) <= deck->half_z;
 		if (out.mode != MODE_GROUND && (!over || out.berth.y < -0.3)) {
 			_leave_deck(out, *deck);
@@ -2160,11 +2348,61 @@ private:
 		return out;
 	}
 
+	// A walker in the world by a ship: aboard once it stands on any of it, and pushed by what of it comes at it.
+	// Returns whether it got on.
+	bool _meet_ship(WalkerState &r_out, const WalkerState &p_in, const Vector3 &p_up, const Deck &p_d) const {
+		const AABB room = p_d.bounds.grow(2.0);
+		if (!room.has_point(p_d.xf.xform_inv(r_out.position)) && !room.has_point(p_d.was.xform_inv(p_in.position))) {
+			return false;
+		}
+		const HashSet<RID> none;
+		const Vector3 drift = p_d.xf.basis.xform_inv(r_out.velocity - p_d.velocity);
+		Vector3 on;
+		Vector3 n;
+		if (r_out.mode == MODE_GROUND) {
+			const Vector3 at = p_d.xf.xform_inv(r_out.position);
+			if (space_cast(p_d.space, p_d.mask, none, at + Vector3(0, 0.3, 0), at - Vector3(0, 0.3, 0), on) && Math::abs(on.y - at.y) < 0.05) {
+				_board(r_out, p_d, on, Vector3(drift.x, 0.0, drift.z));
+				return true;
+			}
+		} else if (r_out.mode == MODE_AIR || r_out.mode == MODE_GLIDE) {
+			// Its way through the ship's own frame, which may have come up to meet it.
+			const Vector3 from = p_d.was.xform_inv(p_in.position) + Vector3(0, 0.05, 0);
+			const Vector3 to = p_d.xf.xform_inv(r_out.position);
+			if (space_cast(p_d.space, p_d.mask, none, from, to, on, &n) && n.y >= COS_WALK) {
+				_board(r_out, p_d, on, Vector3(drift.x, 0.0, drift.z));
+				return true;
+			}
+		}
+		// Its hull, coming at the body: out of its way.
+		const Vector3 from = p_d.was.xform_inv(p_in.position + p_up * body_middle);
+		const Vector3 to = p_d.xf.xform_inv(r_out.position + p_up * body_middle);
+		if (from.distance_squared_to(to) > 1e-10 && space_cast(p_d.space, p_d.mask, none, from, to + (to - from).normalized() * body_radius, on, &n)) {
+			Vector3 out = p_d.xf.basis.xform(on + n * body_radius - to);
+			const Vector3 way = p_d.xf.basis.xform(n);
+			if (r_out.mode == MODE_GROUND) {
+				out -= p_up * out.dot(p_up);
+			}
+			r_out.position += out;
+			r_out.velocity += way * MAX(0.0, p_d.velocity.dot(way) - r_out.velocity.dot(way));
+			if (r_out.mode == MODE_GROUND) {
+				r_out.velocity -= p_up * r_out.velocity.dot(p_up);
+			}
+		}
+		return false;
+	}
+
 	// After a tick of any other kind: landed on a deck, climbed onto one from the water or a shore, or kept off its
 	// side and its underside.
 	void _meet_decks(WalkerState &r_out, const WalkerState &p_in, const Vector3 &p_up, const Vector3 &p_wish) const {
 		for (uint32_t i = 0; i < decks.size(); ++i) {
 			const Deck &d = decks[i];
+			if (d.ship()) {
+				if (_meet_ship(r_out, p_in, p_up, d)) {
+					return;
+				}
+				continue;
+			}
 			const Vector3 at = d.xf.xform_inv(r_out.position);
 			const double beside = 0.35; // the hull's side meets the body's
 			if (Math::abs(at.x) > d.half_x + beside || Math::abs(at.z) > d.half_z + beside || at.y > 0.3 || at.y < -4.0) {
@@ -2703,21 +2941,38 @@ private:
 		if (p_velocity.length_squared() == 0.0) {
 			return;
 		}
-		const Vector3 ahead = (p_velocity - p_up * p_velocity.dot(p_up)).normalized();
-		const Vector3 next_feet = here + p_velocity * p_dt;
+		Vector3 ahead = (p_velocity - p_up * p_velocity.dot(p_up)).normalized();
+		Vector3 going = p_velocity;
+		Vector3 next_feet = here + going * p_dt;
 		// A wall in front, taller than a step: climb it, or be stopped by it.
 		const Vector3 knee = here + p_up * step_height;
 		Vector3 wall;
-		if (cast(knee, next_feet + p_up * step_height + ahead * body_radius, wall)) {
-			_grab(r_out, here, p_up, ahead);
-			return;
+		Vector3 face;
+		if (cast(knee, next_feet + p_up * step_height + ahead * body_radius, wall, &face)) {
+			face -= p_up * face.dot(p_up);
+			if (!slides || face.length_squared() < 0.1) {
+				_grab(r_out, here, p_up, ahead);
+				return;
+			}
+			// Along it instead, unless another is there too.
+			face = face.normalized();
+			const Vector3 along = p_velocity - face * p_velocity.dot(face);
+			if (along.length_squared() < 0.04) {
+				return;
+			}
+			ahead = (along - p_up * along.dot(p_up)).normalized();
+			going = along;
+			next_feet = here + going * p_dt;
+			if (cast(knee, next_feet + p_up * step_height + ahead * body_radius, wall)) {
+				return;
+			}
 		}
 		// The ground under the next step.
 		Vector3 next;
 		if (!cast(next_feet + p_up * step_height, next_feet - p_up * 0.5, next)) {
 			// Nothing within reach below: off the edge.
 			r_out.mode = MODE_AIR;
-			r_out.velocity = p_velocity;
+			r_out.velocity = going;
 			r_out.position = next_feet + p_up * 0.01;
 			r_out.rotation = facing_rotation(ahead, p_up);
 			return;
@@ -2742,7 +2997,7 @@ private:
 		if (slope < -walk_slope) {
 			// The ground falls away more steeply than a walk: off the edge.
 			r_out.mode = MODE_AIR;
-			r_out.velocity = p_velocity;
+			r_out.velocity = going;
 			r_out.position = next_feet + p_up * 0.01;
 			r_out.rotation = facing_rotation(ahead, p_up);
 			return;

@@ -30,12 +30,16 @@
 
 #pragma once
 
-// What floats: a felled log, a raft (planet-demo docs/SWIMMING.md). Moved by the server alone and never predicted, so
-// nothing here has to come out the same on two machines. The water under it is the walkers' (Walker::wet_at): it is
-// borne up by the average of the water under a few of its points, leant as they lie, dragged, and run aground where
-// the bed comes up to it. Its place is where its middle meets the water at rest; -z is the way it goes.
+// What floats: a felled log, a raft (planet-demo docs/SWIMMING.md). The water under it is the walkers' (Walker::wet_at):
+// it is borne up by the average of the water under a few of its points, leant as they lie, dragged, and run aground
+// where the bed comes up to it. Its place is where its middle meets the water at rest; -z is the way it goes.
+//
+// One with a deck, or a ship (planet-demo docs/SHIPS.md), is a vessel: predicted by every client near it, from the
+// server's exact state (planet_vessel.h). A log is moved by the server alone.
 
 #include "planet_net_walker.h"
+
+#include "scene/resources/3d/sphere_shape_3d.h"
 
 namespace PlanetNet {
 
@@ -53,6 +57,26 @@ struct FloatShape {
 	double circle = 0.3; // their radius
 	double circle_at = 0.8; // the outermost, of half_z
 
+	// A ship: it flies, and its deck is whatever its interior holds -- a physics space of its own, static, at the
+	// origin, the same on both ends, in the ship's axes (-z ahead, +y its up).
+	bool ship = false;
+	RID space;
+	uint32_t mask = UINT32_MAX;
+	AABB bounds; // of all of it that is solid
+	Vector3 helm; // where whoever steers stands
+	LocalVector<Vector4> hull; // what it meets the world and other vessels with: spheres, a radius in w
+	LocalVector<Ref<SphereShape3D>> balls; // the same, for the physics space
+	double reach = 1.0; // from its origin to the outermost of them
+	double speed = 16.0; // m/s ahead
+	double back = 5.0; // and astern
+	double accel = 3.0; // m/s^2, gathering way
+	double brake = 4.5; // losing it
+	double grip = 5.0; // m/s^2 taken off its going sideways
+	double climb = 7.0; // m/s, up and down
+	double lift = 3.0; // m/s^2, up and down
+	double bank = 0.14; // rad it leans into a turn at full speed
+	double nose = 0.10; // rad its nose goes up in a climb
+
 	bool take(const Dictionary &p_shape) {
 		half_x = p_shape.get("half_x", half_x);
 		half_z = p_shape.get("half_z", half_z);
@@ -66,6 +90,40 @@ struct FloatShape {
 		circles = CLAMP(int(p_shape.get("circles", circles)), 1, 5);
 		circle = p_shape.get("circle", circle);
 		circle_at = p_shape.get("circle_at", circle_at);
+		ship = p_shape.get("ship", ship);
+		if (ship) {
+			deck = true;
+			space = p_shape.get("space", RID());
+			mask = uint32_t(int64_t(p_shape.get("mask", int64_t(mask))));
+			bounds = p_shape.get("bounds", AABB());
+			helm = p_shape.get("helm", Vector3());
+			speed = p_shape.get("speed", speed);
+			back = p_shape.get("back", back);
+			accel = p_shape.get("accel", accel);
+			brake = p_shape.get("brake", brake);
+			grip = p_shape.get("grip", grip);
+			climb = p_shape.get("climb", climb);
+			lift = p_shape.get("lift", lift);
+			bank = p_shape.get("bank", bank);
+			nose = p_shape.get("nose", nose);
+			top = 0.0;
+			half_x = bounds.size.x * 0.5;
+			half_z = bounds.size.z * 0.5;
+			hull.clear();
+			balls.clear();
+			reach = 1.0;
+			const PackedVector4Array given = p_shape.get("hull", PackedVector4Array());
+			for (int i = 0; i < given.size(); ++i) {
+				const Vector4 h = given[i];
+				hull.push_back(h);
+				Ref<SphereShape3D> ball;
+				ball.instantiate();
+				ball->set_radius(h.w);
+				balls.push_back(ball);
+				reach = MAX(reach, Vector3(h.x, h.y, h.z).length() + h.w);
+			}
+			return space.is_valid() && !hull.is_empty() && half_x > 0.0 && half_z > 0.0;
+		}
 		return half_x > 0.0 && half_z > 0.0;
 	}
 
@@ -87,6 +145,17 @@ struct FloatShape {
 		r_points[4] = Vector3(half_x * 0.85, 0, half_z * 0.85);
 		return 5;
 	}
+
+	// What others meet it as: a ship's hull, or a raft's circles.
+	int ball_count() const { return ship ? int(hull.size()) : circles; }
+	Vector4 ball(int p_i) const {
+		if (ship) {
+			return hull[p_i];
+		}
+		const Vector3 c = circle_centre(p_i);
+		return Vector4(c.x, c.y, c.z, circle);
+	}
+	double around() const { return ship ? reach : half_z + circle; }
 
 	Transform3D deck_xf(const Vector3 &p_position, const Quaternion &p_rotation) const {
 		const Basis b(p_rotation);
