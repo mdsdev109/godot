@@ -139,7 +139,7 @@ public:
 	void set_bend(double p_ground_radius, double p_radius, double p_sea_radius, double p_fade_start, double p_fade_end) {
 		walker.set_bend(p_ground_radius, p_radius, p_sea_radius, p_fade_start, p_fade_end);
 	}
-	PackedVector3Array shot_path(const Vector3 &p_from, const Vector3 &p_through, double p_range) const { return walker.shot_path_points(p_from, p_through, p_range); }
+	PackedVector3Array shot_path(const Vector3 &p_from, const Vector3 &p_through, double p_range) const { return walker.shot_path_points(p_from, p_through, p_range, Vector3(), 0.0); }
 	PackedVector3Array drawn_path(const Vector3 &p_eye, const Vector3 &p_dir, double p_range, double p_amount) const { return walker.drawn_path_points(p_eye, p_dir, p_range, p_amount); }
 	Dictionary trace_path(const PackedVector3Array &p_points) const { return walker.trace_points(p_points); }
 	Vector3 get_muzzle() const { return walker.muzzle(state); }

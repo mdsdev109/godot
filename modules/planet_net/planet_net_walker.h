@@ -1409,9 +1409,14 @@ struct Walker {
 
 	// Guns (planet-demo docs/SHOOTER.md).
 
+	// Up for a body: aboard, the deck's, which its rotation stands on.
+	Vector3 body_up(const WalkerState &p_state) const {
+		return p_state.deck != 0 ? Basis(p_state.rotation).get_column(1) : up_at(p_state.position);
+	}
+
 	// Where a shot from `p_state` starts.
 	Vector3 muzzle(const WalkerState &p_state) const {
-		const Vector3 up = up_at(p_state.position);
+		const Vector3 up = body_up(p_state);
 		return p_state.position + up * muzzle_height + _facing(p_state, up).cross(up) * muzzle_side;
 	}
 
@@ -1438,6 +1443,46 @@ struct Walker {
 			way = -up_at(p_from);
 		}
 		b.path_along(p_from, way, p_range, SHOT_STEP, r_points);
+	}
+
+	// A shot fired aboard something goes on with it as well: `p_carry` m/s, how fast that went where the muzzle was. Its way
+	// over the world, and how fast it goes along that (r_speed, the gun's before).
+	static Vector3 carried_way(const Vector3 &p_way, const Vector3 &p_carry, double &r_speed) {
+		if (p_carry == Vector3() || r_speed <= 0.0) {
+			return p_way;
+		}
+		const Vector3 v = p_way * r_speed + p_carry;
+		r_speed = v.length();
+		return v / r_speed;
+	}
+
+	// How fast a deck goes where a point of the world is, by how it went this last tick.
+	static Vector3 deck_going(const Deck &p_deck, const Vector3 &p_at, double p_dt) {
+		return (p_at - p_deck.was.xform(p_deck.xf.xform_inv(p_at))) / p_dt;
+	}
+
+	// The first of a ship's floors and walls along a path, r_points[k] passed p_times[k] seconds from now while the ship goes on
+	// at `p_going`: r_on on the ship as it lies now, and how far along (the chord and the fraction of it).
+	bool trace_ship(const Deck &p_deck, const LocalVector<Vector3> &p_points, const LocalVector<double> &p_times, const Vector3 &p_going, Vector3 &r_on, double &r_along) const {
+		if (!p_deck.ship()) {
+			return false;
+		}
+		const AABB box = p_deck.bounds.grow(0.1);
+		for (uint32_t k = 0; k + 1 < p_points.size(); ++k) {
+			const Vector3 a = p_deck.xf.xform_inv(p_points[k] - p_going * p_times[k]);
+			const Vector3 b = p_deck.xf.xform_inv(p_points[k + 1] - p_going * p_times[k + 1]);
+			if (!box.has_point(a) && !box.has_point(b) && !box.intersects_segment(a, b)) {
+				continue;
+			}
+			Vector3 on;
+			if (space_cast(p_deck.space, p_deck.mask, HashSet<RID>(), a, b, on)) {
+				const double len = a.distance_to(b);
+				r_along = double(k) + (len > 1e-9 ? a.distance_to(on) / len : 0.0);
+				r_on = p_deck.xf.xform(on);
+				return true;
+			}
+		}
+		return false;
 	}
 
 	// The first surface along a path of points -- the analytic ground, a collider -- and the chord it is in
@@ -1474,10 +1519,20 @@ struct Walker {
 		d["fade_end"] = bend_fade_end;
 		return d;
 	}
-	PackedVector3Array shot_path_points(const Vector3 &p_from, const Vector3 &p_through, double p_range) const {
+	PackedVector3Array shot_path_points(const Vector3 &p_from, const Vector3 &p_through, double p_range, const Vector3 &p_carry, double p_speed) const {
 		LocalVector<Vector3> points;
-		shot_path(p_from, p_through, p_range, points);
+		const Bend b = bend_at(p_from);
+		Vector3 way = b.drawn_way(p_from, p_through);
+		if (way == Vector3()) {
+			way = -up_at(p_from);
+		}
+		double speed = p_speed;
+		b.path_along(p_from, carried_way(way, p_carry, speed), p_range, SHOT_STEP, points);
 		return _packed(points);
+	}
+	double shot_speed(const Vector3 &p_from, const Vector3 &p_through, const Vector3 &p_carry, double p_speed) const {
+		double speed = p_speed;
+		return carried_way(bend_at(p_from).drawn_way(p_from, p_through), p_carry, speed) == Vector3() ? 0.0 : speed;
 	}
 	PackedVector3Array drawn_path_points(const Vector3 &p_eye, const Vector3 &p_dir, double p_range, double p_amount) const {
 		Bend b;
@@ -1531,7 +1586,7 @@ struct Walker {
 		if (way == Vector3()) {
 			return 0;
 		}
-		const double pitch = Math::asin(CLAMP(way.dot(up_at(p_state.position)), -1.0, 1.0));
+		const double pitch = Math::asin(CLAMP(way.dot(body_up(p_state)), -1.0, 1.0));
 		const uint32_t p = 1u + uint32_t(Math::round((pitch + Math::PI * 0.5) / Math::PI * 254.0));
 		const uint32_t full = MAX(1u, uint32_t(gun.settle_ticks) * 2u);
 		const uint32_t g = gun.glint ? MIN(255u, uint32_t(p_state.settle) * 255u / full) : 0u;

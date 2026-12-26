@@ -233,6 +233,8 @@ private:
 	bool _drawn_ship(uint64_t p_id, Transform3D &r_xf) const;
 	// Something the server said happened at a place, at a tick: aboard a ship, there on it as it is drawn.
 	Vector3 _drawn_point(const Vector3 &p_point, uint32_t p_tick) const;
+	// Where a point off the ship `p_deck` is to one aboard it: gone as far as the ship has, since a tick.
+	Vector3 _gone_with(uint64_t p_deck, const Vector3 &p_point, uint32_t p_tick) const;
 	Vector3 _drawn_at(const PlanetNet::WalkerState &p_state, double p_tick) const;
 	bool teleport_restart = false;
 	uint32_t last_confirmed_tick = 0;
@@ -418,7 +420,9 @@ public:
 	void set_bend(double p_ground_radius, double p_radius, double p_sea_radius, double p_fade_start, double p_fade_end) {
 		walker.set_bend(p_ground_radius, p_radius, p_sea_radius, p_fade_start, p_fade_end);
 	}
-	PackedVector3Array shot_path(const Vector3 &p_from, const Vector3 &p_through, double p_range) const { return walker.shot_path_points(p_from, p_through, p_range); }
+	// `carry`, how fast what the shooter is aboard goes, and the gun's `speed`: a shot goes on with it as well.
+	PackedVector3Array shot_path(const Vector3 &p_from, const Vector3 &p_through, double p_range, const Vector3 &p_carry, double p_speed) const { return walker.shot_path_points(p_from, p_through, p_range, p_carry, p_speed); }
+	double shot_speed(const Vector3 &p_from, const Vector3 &p_through, const Vector3 &p_carry, double p_speed) const { return walker.shot_speed(p_from, p_through, p_carry, p_speed); }
 	PackedVector3Array drawn_path(const Vector3 &p_eye, const Vector3 &p_dir, double p_range, double p_amount) const { return walker.drawn_path_points(p_eye, p_dir, p_range, p_amount); }
 	Dictionary trace_path(const PackedVector3Array &p_points) {
 		LocalVector<PlanetNet::Walker::Deck> drawn;
@@ -429,6 +433,8 @@ public:
 		return d;
 	}
 	Vector3 get_predicted_muzzle() const { return walker.muzzle(predicted); }
+	// How fast what the predicted player is aboard goes, where its muzzle is: a shot goes on with it.
+	Vector3 get_predicted_carry() const;
 	Dictionary get_bend() const { return walker.bend_info(); }
 	Vector3 drawn_way(const Vector3 &p_from, const Vector3 &p_through) const { return walker.drawn_way(p_from, p_through); }
 	// Another entity's aim, as the server says it: {pitch (radians; NAN, not aiming a gun), glint 0..1}.

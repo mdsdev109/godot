@@ -829,6 +829,35 @@ Vector3 PlanetNetClient::_drawn_point(const Vector3 &p_point, uint32_t p_tick) c
 	return p_point;
 }
 
+Vector3 PlanetNetClient::_gone_with(uint64_t p_deck, const Vector3 &p_point, uint32_t p_tick) const {
+	const VesselTrack *t = vessels.getptr(p_deck);
+	const Vessel *v = t != nullptr ? t->at(p_tick) : nullptr;
+	Transform3D drawn;
+	if (v == nullptr || !_drawn_deck(p_deck, drawn)) {
+		return p_point;
+	}
+	return p_point + drawn.origin - float_types[int(v->type)].deck_xf(v->position, v->rotation).origin;
+}
+
+Vector3 PlanetNetClient::get_predicted_carry() const {
+	const VesselTrack *t = vessels.getptr(predicted.deck);
+	const Vessel *v = predicted.deck != 0 && t != nullptr ? t->at(predicted_tick) : nullptr;
+	const FloatShape *shape = v != nullptr ? float_types.getptr(int(v->type)) : nullptr;
+	if (shape == nullptr) {
+		return Vector3();
+	}
+	Walker::Deck d;
+	d.xf = shape->deck_xf(v->position, v->rotation);
+	d.velocity = v->velocity;
+	const Vessel *before = t->at(predicted_tick - 1);
+	if (before != nullptr) {
+		d.was = shape->deck_xf(before->position, before->rotation);
+	} else {
+		Walker::deck_was(d, ShipBody::turning(*v, *shape, walker.up_at(v->position)), 1.0 / TICK_HZ);
+	}
+	return Walker::deck_going(d, walker.muzzle(predicted), 1.0 / TICK_HZ);
+}
+
 Vector3 PlanetNetClient::get_predicted_up() const {
 	Transform3D ship;
 	return _drawn_ship(predicted.deck, ship) ? ship.basis.get_column(1) : walker.up_at(predicted.position);
@@ -851,6 +880,10 @@ Vector3 PlanetNetClient::aim_at(const Vector3 &p_point, bool p_aboard) const {
 		if (v != nullptr) {
 			return Basis(v->rotation).xform(drawn.xform_inv(p_point) - predicted.berth);
 		}
+	}
+	if (predicted.deck != 0 && _drawn_deck(predicted.deck, drawn)) {
+		// Off what one is aboard: the way it is seen, from where one is drawn. That goes on before the tick this is stepped at.
+		return p_point - drawn.xform(predicted.berth);
 	}
 	return p_point - predicted.position;
 }
@@ -1436,8 +1469,8 @@ void PlanetNetClient::_handle(const LocalVector<uint8_t> &p_data) {
 			end.x = r.f64();
 			end.y = r.f64();
 			end.z = r.f64();
-			landed["end"] = _drawn_point(end, uint32_t(int(landed["tick"])));
 			landed["target"] = int64_t(r.u64());
+			landed["end"] = _drawn_point(end, r.u32());
 			if (r.ok()) {
 				emit_signal(SNAME("shot_landed"), landed);
 			}
@@ -1458,9 +1491,20 @@ void PlanetNetClient::_handle(const LocalVector<uint8_t> &p_data) {
 			end.z = r.f64();
 			cast["end"] = end;
 			cast["speed"] = double(r.f32());
+			Vector3 carry;
+			carry.x = r.f32();
+			carry.y = r.f32();
+			carry.z = r.f32();
+			cast["carry"] = carry;
 			// Aboard a ship, where on it: it has gone on since, and is drawn where it is by now.
-			cast["aim"] = _drawn_point(aim, uint32_t(int(cast["tick"])));
-			cast["end"] = _drawn_point(end, uint32_t(int(cast["tick"])));
+			// A shot is judged a moment after it is begun, and is told of as it was then.
+			const Move &move = moves().get(int(cast["move"]));
+			const uint32_t judged = uint32_t(int(cast["tick"])) + (move.shape == SHAPE_SHOT ? uint32_t(move.hit_from) : 0u);
+			cast["aim"] = _drawn_point(aim, judged);
+			if (Vector3(cast["aim"]) == aim) {
+				cast["aim"] = _gone_with(uint64_t(get_entity_deck(int64_t(cast["caster"]))), aim, judged);
+			}
+			cast["end"] = _drawn_point(end, judged);
 			if (r.ok()) {
 				emit_signal(SNAME("cast"), cast);
 			}
@@ -1840,10 +1884,12 @@ void PlanetNetClient::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("in_sight", "from", "to", "slack"), &PlanetNetClient::in_sight);
 	ClassDB::bind_method(D_METHOD("can_cast_at", "point"), &PlanetNetClient::can_cast_at);
 	ClassDB::bind_method(D_METHOD("set_bend", "ground_radius", "radius", "sea_radius", "fade_start", "fade_end"), &PlanetNetClient::set_bend);
-	ClassDB::bind_method(D_METHOD("shot_path", "from", "through", "range"), &PlanetNetClient::shot_path);
+	ClassDB::bind_method(D_METHOD("shot_path", "from", "through", "range", "carry", "speed"), &PlanetNetClient::shot_path, DEFVAL(Vector3()), DEFVAL(0.0));
+	ClassDB::bind_method(D_METHOD("shot_speed", "from", "through", "carry", "speed"), &PlanetNetClient::shot_speed);
 	ClassDB::bind_method(D_METHOD("drawn_path", "eye", "dir", "range", "amount"), &PlanetNetClient::drawn_path);
 	ClassDB::bind_method(D_METHOD("trace_path", "points"), &PlanetNetClient::trace_path);
 	ClassDB::bind_method(D_METHOD("get_predicted_muzzle"), &PlanetNetClient::get_predicted_muzzle);
+	ClassDB::bind_method(D_METHOD("get_predicted_carry"), &PlanetNetClient::get_predicted_carry);
 	ClassDB::bind_method(D_METHOD("get_bend"), &PlanetNetClient::get_bend);
 	ClassDB::bind_method(D_METHOD("drawn_way", "from", "through"), &PlanetNetClient::drawn_way);
 	ClassDB::bind_method(D_METHOD("get_entity_aim", "id"), &PlanetNetClient::get_entity_aim);

@@ -60,7 +60,7 @@ constexpr int CHANNEL_STATE = 1;
 constexpr int CHANNEL_WORLD = 2;
 constexpr int CHANNEL_COUNT = 3;
 
-constexpr uint16_t PROTOCOL_VERSION = 34; // 34: a ship keeps the speed it is set to, and its controls can be locked; 33: it turns about all three of its axes; 31: the sea carries what is in it, guns are used in it (the same wire, another walker)
+constexpr uint16_t PROTOCOL_VERSION = 35; // 35: a shot goes on with what its shooter is aboard; 34: a ship keeps the speed it is set to, and its controls can be locked; 33: it turns about all three of its axes; 31: the sea carries what is in it, guns are used in it (the same wire, another walker)
 
 enum MessageType : uint8_t {
 	MSG_HELLO = 1, // client -> server: u16 version, u8 flags (HelloFlags), u16 n, n bytes of player key
@@ -91,7 +91,8 @@ enum MessageType : uint8_t {
 	//          (WalkerAction), u16 damage, u16 health left, f64 x3 where the target was struck,
 	//          u8 the reaction move it caused (0: none -- its poise took it)
 	MSG_CAST, // server -> client, control: u64 caster, u8 move, f64 x3 where it lands, u32 tick it started,
-	//           f64 x3 where it stopped, f32 speed. An aimed move (SHAPE_AREA) begun, for drawing its area through
+	//           f64 x3 where it stopped, f32 speed, f32 x3 how fast what its
+	//           shooter is aboard went (a shot's). An aimed move (SHAPE_AREA) begun, for drawing its area through
 	//           the windup (stopped: where it lands; speed 0); or a shot fired (SHAPE_SHOT), the point it was aimed
 	//           through and the first surface or body on its path, as the server judged it -- for drawing it, its
 	//           shooter's too. With a speed, it has not stopped: it is a bullet in flight from `stopped`, at that
@@ -111,7 +112,7 @@ enum MessageType : uint8_t {
 	//              frame: its inputs from this tick on are chosen in the new frame; those before, in the old
 	//              (the server turns them by the carry, as the client does replaying them).
 	MSG_SHOT_END, // server -> client, control: u64 shooter, u32 tick it was fired, f64 x3 where it stopped, u64 what it
-	//               struck (0 nothing). A bullet in flight (MSG_CAST with a speed) has landed. To every client.
+	//               struck (0 nothing), u32 the tick it did. A bullet in flight (MSG_CAST with a speed) has landed. To every client.
 };
 
 constexpr uint32_t MAX_DATA = 16u << 20; // bytes of one MSG_DATA
