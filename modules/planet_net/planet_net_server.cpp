@@ -1909,6 +1909,7 @@ void PlanetNetServer::_take_stick(uint64_t p_deck, uint64_t p_helmsman, const Wa
 		v->helmsman = p_helmsman;
 		v->stick = helm_stick(p_input);
 		v->twist = helm_turn(p_input);
+		v->keys = helm_keys(p_input);
 		v->stick_until = tick + STICK_TICKS;
 	}
 }
@@ -1948,6 +1949,13 @@ Vessel PlanetNetServer::_vessel_of(uint64_t p_id, const Entity &p_entity) {
 	v.helmsman = p_entity.helmsman;
 	v.stick = p_entity.stick;
 	v.twist = p_entity.twist;
+	v.throttle = p_entity.throttle;
+	v.keys = p_entity.keys;
+	v.locked = p_entity.locked;
+	v.key_was = p_entity.key_was;
+	v.left = p_entity.left;
+	v.kept = p_entity.kept;
+	v.kept_twist = p_entity.kept_twist;
 	v.stick_until = p_entity.stick_until;
 	return v;
 }
@@ -1963,6 +1971,13 @@ void PlanetNetServer::_store_vessel(Entity &r_entity, const Vessel &p_vessel) {
 	r_entity.helmsman = p_vessel.helmsman;
 	r_entity.stick = p_vessel.stick;
 	r_entity.twist = p_vessel.twist;
+	r_entity.throttle = p_vessel.throttle;
+	r_entity.keys = p_vessel.keys;
+	r_entity.locked = p_vessel.locked;
+	r_entity.key_was = p_vessel.key_was;
+	r_entity.left = p_vessel.left;
+	r_entity.kept = p_vessel.kept;
+	r_entity.kept_twist = p_vessel.kept_twist;
 	r_entity.stick_until = p_vessel.stick_until;
 	r_entity.knock = p_vessel.knock;
 }
@@ -1980,6 +1995,8 @@ Dictionary PlanetNetServer::get_vessel(int64_t p_id) const {
 	d["velocity"] = e->state.velocity;
 	d["spin"] = float_types[int(e->state.type)].ship ? double(e->whirl.y) : e->spin;
 	d["whirl"] = e->whirl;
+	d["throttle"] = e->throttle;
+	d["locked"] = e->locked != 0;
 	d["knock"] = e->knock;
 	return d;
 }
@@ -2142,6 +2159,12 @@ void PlanetNetServer::_shove_floats(double p_dt) {
 void PlanetNetServer::_step_floats(double p_dt) {
 	_shove_floats(p_dt);
 	LocalVector<Vessel> stepped;
+	HashSet<uint64_t> manned;
+	for (const KeyValue<uint64_t, Entity> &E : entities) {
+		if (E.value.walk.deck != 0) {
+			manned.insert(E.value.walk.deck);
+		}
+	}
 	for (KeyValue<uint64_t, Entity> &E : entities) {
 		Entity &e = E.value;
 		const FloatShape *shape = float_types.getptr(int(e.state.type));
@@ -2165,8 +2188,11 @@ void PlanetNetServer::_step_floats(double p_dt) {
 			}
 		}
 		if (shape->ship) {
+			// Set going and left by everyone, it stops: it would be gone for good. (Not at once: its crew may be on their way
+			// here from another server.)
+			e.empty = manned.has(E.key) ? 0 : e.empty + 1;
 			// On its way with nobody by, it still comes to a stop as it would.
-			if (!near && !held && e.state.velocity.length_squared() < 1e-4 && e.whirl.length_squared() < 1e-6 && e.shove == Vector3()) {
+			if (!near && !held && e.throttle == 0.0 && !e.locked && e.state.velocity.length_squared() < 1e-4 && e.whirl.length_squared() < 1e-6 && e.shove == Vector3()) {
 				e.state.velocity = Vector3();
 				continue;
 			}
@@ -2185,6 +2211,9 @@ void PlanetNetServer::_step_floats(double p_dt) {
 		Vessel v = _vessel_of(E.key, e);
 		v.velocity += e.shove;
 		e.shove = Vector3();
+		if (shape->ship && e.empty > LEFT_TICKS) {
+			ShipBody::let_go(v);
+		}
 		stepped.push_back(v);
 	}
 	step_vessels(stepped, float_types, walker, tick, p_dt);
@@ -2235,6 +2264,7 @@ void PlanetNetServer::_catch_up_vessels(const LocalVector<uint64_t> &p_ids, uint
 			if (in != nullptr) {
 				v.stick = helm_stick(*in);
 				v.twist = helm_turn(*in);
+				v.keys = helm_keys(*in);
 			}
 			const Entity *e = entities.getptr(v.id);
 			v.helmsman = e->helmsman;

@@ -67,7 +67,7 @@ struct FloatShape {
 	LocalVector<Vector4> hull; // what it meets the world and other vessels with: spheres, a radius in w
 	LocalVector<Ref<SphereShape3D>> balls; // the same, for the physics space
 	double reach = 1.0; // from its origin to the outermost of them
-	double speed = 16.0; // m/s ahead
+	double speed = 16.0; // m/s ahead, its throttle all the way open
 	double back = 5.0; // and astern
 	double accel = 3.0; // m/s^2, gathering way
 	double brake = 4.5; // losing it

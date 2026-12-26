@@ -48,10 +48,17 @@ struct Vessel {
 	double spin = 0.0; // rad/s about up: what floats
 	Vector3 whirl; // rad/s about its own axes: a ship
 	double level = NAN; // FloatBody's
-	uint8_t still = 0; // what floats: FloatBody's. A ship: 1 while it touches the ground or anything on it
+	uint8_t still = 0; // what floats: FloatBody's. A ship: 1 while it lies on something
 	uint16_t sea = 0; // how rough the sea is round it, per mille
 	uint64_t helmsman = 0; // who steers: 0 nobody, or somebody on another server
 	Vector3 stick; // right, ahead, up; each -1 to 1
+	double throttle = 0.0; // a ship's, 0 to 1: the speed ahead it is set to
+	uint8_t keys = 0; // HelmKey bits, whoever steers holds down
+	uint8_t locked = 0; // its controls stay as they are, whoever is at its helm or nobody: `kept` and `kept_twist`
+	uint8_t key_was = 0; // the lock's key was down already
+	uint8_t left = 0; // ticks nobody has steered it, not locked
+	Vector3 kept;
+	Vector3 kept_twist;
 	Vector3 twist; // a ship's turning, about its own axes: nose up, nose left, leant left; each -1 to 1
 	uint32_t stick_until = 0; // the last tick it is good for
 	double knock = 0.0; // m/s it met something at this tick, the hardest: for whoever draws it, never sent
@@ -60,7 +67,8 @@ struct Vessel {
 	// Everything that is sent, equal.
 	bool same(const Vessel &p_o) const {
 		return id == p_o.id && type == p_o.type && position == p_o.position && rotation == p_o.rotation && velocity == p_o.velocity &&
-				spin == p_o.spin && whirl == p_o.whirl && twist == p_o.twist && (level == p_o.level || (Math::is_nan(level) && Math::is_nan(p_o.level))) && still == p_o.still && sea == p_o.sea &&
+				spin == p_o.spin && whirl == p_o.whirl && twist == p_o.twist && throttle == p_o.throttle && keys == p_o.keys && locked == p_o.locked &&
+				key_was == p_o.key_was && left == p_o.left && kept == p_o.kept && kept_twist == p_o.kept_twist && (level == p_o.level || (Math::is_nan(level) && Math::is_nan(p_o.level))) && still == p_o.still && sea == p_o.sea &&
 				helmsman == p_o.helmsman && stick == p_o.stick && stick_until == p_o.stick_until;
 	}
 };
@@ -73,6 +81,16 @@ inline double _stick_axis(double p_v) { return Math::is_finite(p_v) ? CLAMP(p_v,
 inline Vector3 helm_stick(const WalkerInput &p_input) {
 	const double up = ((p_input.buttons & BUTTON_JUMP) ? 1.0 : 0.0) - ((p_input.buttons & BUTTON_CROUCH) ? 1.0 : 0.0);
 	return Vector3(_stick_axis(p_input.move.x), _stick_axis(p_input.move.y), up);
+}
+enum HelmKey : uint8_t {
+	HELM_STOP = 1, // the throttle shut at once
+	HELM_LOCK = 2, // pressed: the controls locked as they are, or unlocked. Locked, no other does anything
+};
+inline uint8_t helm_keys(const WalkerInput &p_input) {
+	if (!(p_input.buttons & BUTTON_TURN)) {
+		return 0;
+	}
+	return ((p_input.buttons & BUTTON_DROP) ? HELM_STOP : 0) | ((p_input.buttons & BUTTON_LOCK) ? HELM_LOCK : 0);
 }
 inline Vector3 helm_turn(const WalkerInput &p_input) {
 	if (!(p_input.buttons & BUTTON_TURN)) {
@@ -109,6 +127,17 @@ inline void write_vessel(Writer &w, const Vessel &v) {
 	w.f32(float(v.twist.x));
 	w.f32(float(v.twist.y));
 	w.f32(float(v.twist.z));
+	w.f64(v.throttle);
+	w.u8(v.keys);
+	w.u8(v.locked);
+	w.u8(v.key_was);
+	w.u8(v.left);
+	w.f32(float(v.kept.x));
+	w.f32(float(v.kept.y));
+	w.f32(float(v.kept.z));
+	w.f32(float(v.kept_twist.x));
+	w.f32(float(v.kept_twist.y));
+	w.f32(float(v.kept_twist.z));
 	w.u32(v.stick_until);
 }
 
@@ -140,6 +169,17 @@ inline Vessel read_vessel(Reader &r) {
 	v.twist.x = r.f32();
 	v.twist.y = r.f32();
 	v.twist.z = r.f32();
+	v.throttle = r.f64();
+	v.keys = r.u8();
+	v.locked = r.u8();
+	v.key_was = r.u8();
+	v.left = r.u8();
+	v.kept.x = r.f32();
+	v.kept.y = r.f32();
+	v.kept.z = r.f32();
+	v.kept_twist.x = r.f32();
+	v.kept_twist.y = r.f32();
+	v.kept_twist.z = r.f32();
 	v.stick_until = r.u32();
 	return v;
 }
@@ -155,7 +195,9 @@ inline void carry_vessel(Vessel &r_v, const Transform3D &p_carry) {
 
 struct ShipBody {
 	static constexpr double BOUNCE = 0.12; // of the speed it met something at, given back
-	static constexpr double TURN_EASE = 0.9; // of its rate a second: how soon a turn is gathered, and stopped
+	static constexpr double TURN_EASE = 0.9; // of its rate a second: how soon a turn is gathered
+	static constexpr double TURN_STOP = 1.8; // and stopped. Less, and struck with its throttle open it was levered over round its bow
+	static constexpr double THROTTLE_RATE = 0.6; // of the whole of it a second
 	static constexpr double WHIRL_MOST = 1.2; // rad/s, struck
 	static constexpr double RUB = 5.0; // m/s^2 the ground it lies on takes off it
 	static constexpr double PUSH_MOST = 1.0; // m a tick, out of what it is in
@@ -176,20 +218,57 @@ struct ShipBody {
 		return p_shape.ship ? Basis(p_v.rotation).xform(p_v.whirl) : p_up * p_v.spin;
 	}
 
-	// A tick of flight, on all six axes: pushed along any of its own three, turned about any of them. What it is not steered
-	// it loses, turning and going both, and nothing levels it: which way is up is whoever steers' business.
+	static constexpr uint8_t LEFT_MOST = 30; // ticks without anyone at its helm before its throttle shuts: its pilot may be on their way from another server
+
+	// The controls, a tick: `r_stick` and `r_twist` what it goes by. Ahead opens the throttle, astern shuts it, and it stays
+	// where it is left for as long as there is anyone at the helm. Locked, all of it stays as it was.
+	static void controls(Vessel &r_v, bool p_held, Vector3 &r_stick, Vector3 &r_twist, double p_dt) {
+		r_stick = p_held ? r_v.stick : Vector3();
+		r_twist = p_held ? r_v.twist : Vector3();
+		const uint8_t keys = p_held ? r_v.keys : 0;
+		if ((keys & HELM_LOCK) && !r_v.key_was) {
+			r_v.locked = r_v.locked ? 0 : 1;
+			r_v.kept = r_v.locked ? r_stick : Vector3();
+			r_v.kept_twist = r_v.locked ? r_twist : Vector3();
+		}
+		r_v.key_was = (keys & HELM_LOCK) ? 1 : 0;
+		r_v.left = p_held || r_v.locked ? 0 : MIN(int(r_v.left) + 1, int(LEFT_MOST));
+		if (r_v.locked) {
+			r_stick = r_v.kept;
+			r_twist = r_v.kept_twist;
+		} else if (r_v.left >= LEFT_MOST) {
+			r_v.throttle = 0.0;
+		} else if (keys & HELM_STOP) {
+			r_v.throttle = 0.0;
+		} else if (p_held) {
+			r_v.throttle = CLAMP(r_v.throttle + double(r_stick.y) * THROTTLE_RATE * p_dt, 0.0, 1.0);
+		}
+	}
+
+	// Its throttle shut and its controls unlocked: it comes to a stop.
+	static void let_go(Vessel &r_v) {
+		r_v.throttle = 0.0;
+		r_v.locked = 0;
+		r_v.kept = Vector3();
+		r_v.kept_twist = Vector3();
+	}
+
+	// A tick of flight, on all six axes: pushed along any of its own three, turned about any of them. Ahead it goes as its
+	// throttle is set; with that shut, astern as long as it is steered so. Any other way what it is not steered it loses,
+	// turning and going both, and nothing levels it: which way is up is whoever steers' business.
 	static void fly(Vessel &r_v, const FloatShape &p_shape, const Walker &p_walker, const Vector3 &p_stick, const Vector3 &p_twist, double p_dt) {
 		const Basis b(r_v.rotation);
 		Vector3 way = b.xform_inv(r_v.velocity);
 		way.x = _going(way.x, p_stick.x * p_shape.strafe, p_shape.lift, p_shape.grip, p_dt);
 		way.y = _going(way.y, p_stick.z * p_shape.climb, p_shape.lift, p_shape.grip, p_dt);
-		way.z = -_going(-way.z, p_stick.y * (p_stick.y >= 0.0 ? p_shape.speed : p_shape.back), p_shape.accel, p_shape.brake, p_dt);
+		const double ahead = r_v.throttle > 0.0 ? r_v.throttle * p_shape.speed : MIN(double(p_stick.y), 0.0) * p_shape.back;
+		way.z = -_going(-way.z, ahead, p_shape.accel, p_shape.brake, p_dt);
 		const Vector3 rates(p_shape.pitch, p_shape.turn, p_shape.roll);
 		for (int i = 0; i < 3; ++i) {
 			if (r_v.still != 0 && p_twist[i] == 0.0) {
 				continue; // held as it lies it would never be tipped flat by the ground it is set down on
 			}
-			r_v.whirl[i] = _toward(r_v.whirl[i], p_twist[i] * rates[i], rates[i] * TURN_EASE * p_dt);
+			r_v.whirl[i] = _going(r_v.whirl[i], p_twist[i] * rates[i], rates[i] * TURN_EASE, rates[i] * TURN_STOP, p_dt);
 		}
 		r_v.velocity = b.xform(way);
 		const Vector3 from = r_v.position;
@@ -297,7 +376,6 @@ struct ShipBody {
 				continue;
 			}
 			r_v.position += n * MIN(depth, PUSH_MOST);
-			r_v.still = 1;
 			const Vector3 at = arm - n * h.w;
 			const double closing = -(r_v.velocity + turning(r_v, p_shape, up).cross(at)).dot(n);
 			if (closing > 0.0) {
@@ -307,6 +385,7 @@ struct ShipBody {
 			lies = lies || n.dot(up) > 0.7;
 		}
 		if (lies) {
+			r_v.still = 1;
 			const Vector3 level = r_v.velocity - up * r_v.velocity.dot(up);
 			const double was = level.length();
 			if (was > 0.0) {
@@ -377,12 +456,14 @@ inline void step_vessels(LocalVector<Vessel> &r_vessels, const HashMap<int, Floa
 			continue;
 		}
 		v.knock = 0.0;
-		const Vector3 stick = v.held(p_tick) ? v.stick : Vector3();
+		Vector3 stick = v.held(p_tick) ? v.stick : Vector3();
 		if (!v.held(p_tick)) {
 			v.helmsman = 0;
 		}
 		if (shape->ship) {
-			ShipBody::fly(v, *shape, p_walker, stick, v.held(p_tick) ? v.twist : Vector3(), p_dt);
+			Vector3 twist;
+			ShipBody::controls(v, v.held(p_tick), stick, twist, p_dt);
+			ShipBody::fly(v, *shape, p_walker, stick, twist, p_dt);
 			ShipBody::meet_world(v, *shape, p_walker, p_dt);
 			continue;
 		}
@@ -413,6 +494,12 @@ inline void step_vessels(LocalVector<Vessel> &r_vessels, const HashMap<int, Floa
 			if (a != nullptr && b != nullptr && (a->ship || b->ship)) {
 				ShipBody::meet(r_vessels[i], *a, r_vessels[j], *b, p_walker);
 			}
+		}
+	}
+	for (Vessel &v : r_vessels) {
+		// Locked, or left to itself, it does not go on into what it has run into.
+		if ((v.locked || (v.throttle > 0.0 && !v.held(p_tick))) && (v.still != 0 || v.knock > 0.0)) {
+			ShipBody::let_go(v);
 		}
 	}
 }

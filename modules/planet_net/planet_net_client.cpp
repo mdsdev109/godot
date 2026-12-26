@@ -622,6 +622,7 @@ void PlanetNetClient::_steer(uint32_t p_tick, const WalkerState &p_state, const 
 		v->helmsman = local_entity;
 		v->stick = helm_stick(p_input);
 		v->twist = helm_turn(p_input);
+		v->keys = helm_keys(p_input);
 		v->stick_until = p_tick + STICK_TICKS;
 	}
 }
@@ -767,6 +768,9 @@ Dictionary PlanetNetClient::get_vessel(int64_t p_id) const {
 	const FloatShape *shape = float_types.getptr(int(v.type));
 	d["spin"] = shape != nullptr && shape->ship ? double(v.whirl.y) : v.spin;
 	d["whirl"] = v.whirl;
+	d["throttle"] = v.throttle;
+	d["locked"] = v.locked != 0;
+	d["kept_turn"] = v.kept_twist;
 	d["knock"] = v.knock;
 	d["up"] = Basis(v.rotation).get_column(1);
 	return d;

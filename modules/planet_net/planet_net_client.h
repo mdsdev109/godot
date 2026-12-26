@@ -480,7 +480,7 @@ public:
 	Vector3 get_predicted_berth() const { return predicted.berth; }
 	bool is_predicted_helm() const { return predicted.deck != 0 && (predicted.flags & PlanetNet::FLAG_HELM); }
 	// Vessels: whether one is predicted here, its frame as it is drawn (its deck's: a rider's place in it is its berth),
-	// and what is known of it as drawn: {helmsman, stick, turn, velocity, spin (about its up), whirl (rad/s about its own axes), knock (m/s it last met something at), up}.
+	// and what is known of it as drawn: {helmsman, stick, turn, velocity, spin (about its up), whirl (rad/s about its own axes), throttle, locked, kept_turn, knock (m/s it last met something at), up}.
 	bool is_vessel_predicted(int64_t p_id) const { return vessels.has(uint64_t(p_id)); }
 	Transform3D get_deck_transform(int64_t p_id) const {
 		Transform3D xf;

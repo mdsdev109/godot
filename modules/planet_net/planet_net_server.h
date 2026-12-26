@@ -208,7 +208,15 @@ private:
 		uint8_t still = 0;
 		uint64_t helmsman = 0;
 		Vector3 stick;
-		Vector3 twist; // how a ship is turned (Vessel)
+		Vector3 twist; // how a ship is turned, the speed it is set to, and its controls locked (Vessel)
+		double throttle = 0.0;
+		uint8_t keys = 0;
+		uint8_t locked = 0;
+		uint8_t key_was = 0;
+		uint8_t left = 0;
+		Vector3 kept;
+		Vector3 kept_twist;
+		uint32_t empty = 0; // ticks a ship has had nobody aboard
 		uint32_t stick_until = 0;
 		double knock = 0.0; // m/s it met something at, its last tick
 		// Where a vessel was a tick before `was_tick`: what goes with whoever is aboard went from there.
@@ -291,6 +299,7 @@ private:
 	};
 	void _add_bodies(const LocalVector<Solid> &p_solids, const Entity &p_who, uint64_t p_self);
 	static constexpr double VESSEL_NEAR = 450.0; // m a client is sent a vessel exactly within, and predicts it
+	static constexpr uint32_t LEFT_TICKS = 2 * PlanetNet::TICK_HZ; // after everyone has left it a ship is let go of (ShipBody::let_go)
 	static constexpr int VESSELS_SENT = 4;
 	static PlanetNet::Vessel _vessel_of(uint64_t p_id, const Entity &p_entity);
 	static void _store_vessel(Entity &r_entity, const PlanetNet::Vessel &p_vessel);
@@ -608,7 +617,7 @@ public:
 	}
 	// A player or an NPC put aboard a vessel, at a place on it.
 	void put_aboard(int64_t p_id, int64_t p_vessel, const Vector3 &p_berth);
-	// A vessel as it is: {helmsman, stick (right, ahead, up), turn, velocity, spin (about its up), whirl, knock}, or {}.
+	// A vessel as it is: {helmsman, stick (right, ahead, up), turn, velocity, spin (about its up), whirl, throttle, locked, knock}, or {}.
 	Dictionary get_vessel(int64_t p_id) const;
 	PackedInt64Array get_deck_riders(int64_t p_id) const;
 
