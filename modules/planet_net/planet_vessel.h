@@ -45,12 +45,14 @@ struct Vessel {
 	Vector3 position;
 	Quaternion rotation;
 	Vector3 velocity;
-	double spin = 0.0; // rad/s about up
+	double spin = 0.0; // rad/s about up: what floats
+	Vector3 whirl; // rad/s about its own axes: a ship
 	double level = NAN; // FloatBody's
-	uint8_t still = 0;
+	uint8_t still = 0; // what floats: FloatBody's. A ship: 1 while it touches the ground or anything on it
 	uint16_t sea = 0; // how rough the sea is round it, per mille
 	uint64_t helmsman = 0; // who steers: 0 nobody, or somebody on another server
 	Vector3 stick; // right, ahead, up; each -1 to 1
+	Vector3 twist; // a ship's turning, about its own axes: nose up, nose left, leant left; each -1 to 1
 	uint32_t stick_until = 0; // the last tick it is good for
 	double knock = 0.0; // m/s it met something at this tick, the hardest: for whoever draws it, never sent
 
@@ -58,7 +60,7 @@ struct Vessel {
 	// Everything that is sent, equal.
 	bool same(const Vessel &p_o) const {
 		return id == p_o.id && type == p_o.type && position == p_o.position && rotation == p_o.rotation && velocity == p_o.velocity &&
-				spin == p_o.spin && (level == p_o.level || (Math::is_nan(level) && Math::is_nan(p_o.level))) && still == p_o.still && sea == p_o.sea &&
+				spin == p_o.spin && whirl == p_o.whirl && twist == p_o.twist && (level == p_o.level || (Math::is_nan(level) && Math::is_nan(p_o.level))) && still == p_o.still && sea == p_o.sea &&
 				helmsman == p_o.helmsman && stick == p_o.stick && stick_until == p_o.stick_until;
 	}
 };
@@ -66,10 +68,17 @@ struct Vessel {
 // Ticks a stick is good for past the one it was held on: the next, and one more should its word be late.
 constexpr uint32_t STICK_TICKS = 2;
 
-// What a walker at a helm steers by.
+// What a walker at a helm steers by. A client's word: anything may be in it.
+inline double _stick_axis(double p_v) { return Math::is_finite(p_v) ? CLAMP(p_v, -1.0, 1.0) : 0.0; }
 inline Vector3 helm_stick(const WalkerInput &p_input) {
 	const double up = ((p_input.buttons & BUTTON_JUMP) ? 1.0 : 0.0) - ((p_input.buttons & BUTTON_CROUCH) ? 1.0 : 0.0);
-	return Vector3(CLAMP(double(p_input.move.x), -1.0, 1.0), CLAMP(double(p_input.move.y), -1.0, 1.0), up);
+	return Vector3(_stick_axis(p_input.move.x), _stick_axis(p_input.move.y), up);
+}
+inline Vector3 helm_turn(const WalkerInput &p_input) {
+	if (!(p_input.buttons & BUTTON_TURN)) {
+		return Vector3();
+	}
+	return Vector3(_stick_axis(p_input.aim.x), _stick_axis(p_input.aim.y), _stick_axis(p_input.aim.z));
 }
 
 inline void write_vessel(Writer &w, const Vessel &v) {
@@ -86,14 +95,20 @@ inline void write_vessel(Writer &w, const Vessel &v) {
 	w.f64(double(v.velocity.y));
 	w.f64(double(v.velocity.z));
 	w.f64(v.spin);
+	w.f64(double(v.whirl.x));
+	w.f64(double(v.whirl.y));
+	w.f64(double(v.whirl.z));
 	w.f64(v.level);
 	w.u8(v.still);
 	w.u16(v.sea);
 	w.u64(v.helmsman);
-	// Two of the stick's are the input's own floats, the third a button's.
+	// The stick's and the twist's are the input's own floats, or a button's.
 	w.f32(float(v.stick.x));
 	w.f32(float(v.stick.y));
 	w.f32(float(v.stick.z));
+	w.f32(float(v.twist.x));
+	w.f32(float(v.twist.y));
+	w.f32(float(v.twist.z));
 	w.u32(v.stick_until);
 }
 
@@ -112,6 +127,9 @@ inline Vessel read_vessel(Reader &r) {
 	v.velocity.y = r.f64();
 	v.velocity.z = r.f64();
 	v.spin = r.f64();
+	v.whirl.x = r.f64();
+	v.whirl.y = r.f64();
+	v.whirl.z = r.f64();
 	v.level = r.f64();
 	v.still = r.u8();
 	v.sea = r.u16();
@@ -119,6 +137,9 @@ inline Vessel read_vessel(Reader &r) {
 	v.stick.x = r.f32();
 	v.stick.y = r.f32();
 	v.stick.z = r.f32();
+	v.twist.x = r.f32();
+	v.twist.y = r.f32();
+	v.twist.z = r.f32();
 	v.stick_until = r.u32();
 	return v;
 }
@@ -134,7 +155,8 @@ inline void carry_vessel(Vessel &r_v, const Transform3D &p_carry) {
 
 struct ShipBody {
 	static constexpr double BOUNCE = 0.12; // of the speed it met something at, given back
-	static constexpr double RIGHTS = 0.5; // rad/s it is brought upright at, far over
+	static constexpr double TURN_EASE = 0.9; // of its rate a second: how soon a turn is gathered, and stopped
+	static constexpr double WHIRL_MOST = 1.2; // rad/s, struck
 	static constexpr double RUB = 5.0; // m/s^2 the ground it lies on takes off it
 	static constexpr double PUSH_MOST = 1.0; // m a tick, out of what it is in
 
@@ -143,60 +165,52 @@ struct ShipBody {
 		return Math::abs(d) <= p_most ? p_to : p_from + (d > 0.0 ? p_most : -p_most);
 	}
 
-	// A tick of flight: way gathered and lost, turned, leant into the turn, moved.
-	// `p_way`, turned as `p_from` is onto `p_to` by the shortest way round: how a heading over the ground and the way the nose
-	// points go into one another, however far over it is. (Laid flat instead, a nose straight down heads nowhere: rounding
-	// chose a way, and it was whipped round to that.) Upside down there is no shortest way, and it is over the nose.
-	static Vector3 _leant(const Vector3 &p_way, const Vector3 &p_from, const Vector3 &p_to) {
-		const double d = p_from.dot(p_to);
-		if (d < -0.99999) {
-			return p_way;
-		}
-		const Vector3 c = p_from.cross(p_to);
-		return p_way * d + c.cross(p_way) + c * (c.dot(p_way) / (1.0 + d));
+	// One way it goes, brought toward the one steered.
+	static double _going(double p_v, double p_want, double p_gather, double p_lose, double p_dt) {
+		const bool gathers = p_want * p_v >= 0.0 && Math::abs(p_want) > Math::abs(p_v);
+		return _toward(p_v, p_want, (gathers ? p_gather : p_lose) * p_dt);
 	}
 
-	static void fly(Vessel &r_v, const FloatShape &p_shape, const Walker &p_walker, const Vector3 &p_stick, double p_dt) {
-		// Where nothing weighs anything there is no up but its own, and nothing to lean against.
-		const Basis b(r_v.rotation);
-		const bool weightless = p_walker.gravity <= 0.0;
-		const Vector3 up = weightless ? b.get_column(1).normalized() : p_walker.up_at(r_v.position);
-		Vector3 ahead = _leant(-b.get_column(2), b.get_column(1), up);
-		ahead -= up * ahead.dot(up);
-		ahead = ahead.length_squared() > 1e-8 ? ahead.normalized() : Walker::local_north(up);
-		const Vector3 right = ahead.cross(up);
-		double along = r_v.velocity.dot(ahead);
-		double side = r_v.velocity.dot(right);
-		double rise = r_v.velocity.dot(up);
-		const double want = p_stick.y * (p_stick.y >= 0.0 ? p_shape.speed : p_shape.back);
-		const bool gathers = want * along >= 0.0 && Math::abs(want) > Math::abs(along);
-		along = _toward(along, want, (gathers ? p_shape.accel : p_shape.brake) * p_dt);
-		side = _toward(side, 0.0, p_shape.grip * p_dt);
-		rise = _toward(rise, p_stick.z * p_shape.climb, p_shape.lift * p_dt);
-		const double way = CLAMP(Math::abs(along) / MAX(p_shape.speed, 0.1), 0.0, 1.0);
-		const double turning = -p_stick.x * p_shape.turn * (0.55 + 0.45 * MIN(way * 3.0, 1.0));
-		r_v.spin = _toward(r_v.spin, turning, p_shape.turn * 0.9 * p_dt);
-		r_v.velocity = ahead * along + right * side + up * rise;
-		r_v.position += r_v.velocity * p_dt;
+	// What it turns at in the world, rad/s: a ship about any axis, what floats about up.
+	static Vector3 turning(const Vessel &p_v, const FloatShape &p_shape, const Vector3 &p_up) {
+		return p_shape.ship ? Basis(p_v.rotation).xform(p_v.whirl) : p_up * p_v.spin;
+	}
 
-		const Vector3 new_up = weightless ? up : p_walker.up_at(r_v.position);
-		Vector3 heading = ahead.rotated(up, r_v.spin * p_dt);
-		const double leans = weightless ? 0.0 : -r_v.spin / MAX(p_shape.turn, 1e-3) * way * p_shape.bank;
-		const double lifts = weightless ? 0.0 : rise / MAX(p_shape.climb, 0.1) * p_shape.nose;
-		const Vector3 lie = (new_up + right * leans - ahead * lifts).normalized();
-		Vector3 top = b.get_column(1);
-		if (top.dot(lie) > 0.85) {
-			top = (top + (lie - top) * MIN(1.4 * p_dt, 1.0)).normalized();
-		} else {
-			// Far over -- come in from where up was another way: brought upright at a rate, not all at once.
-			Vector3 axis = top.cross(lie);
-			axis = axis.length_squared() > 1e-8 ? axis.normalized() : ahead;
-			top = top.rotated(axis, MIN(RIGHTS * p_dt, top.angle_to(lie))).normalized();
+	// A tick of flight, on all six axes: pushed along any of its own three, turned about any of them. What it is not steered
+	// it loses, turning and going both, and nothing levels it: which way is up is whoever steers' business.
+	static void fly(Vessel &r_v, const FloatShape &p_shape, const Walker &p_walker, const Vector3 &p_stick, const Vector3 &p_twist, double p_dt) {
+		const Basis b(r_v.rotation);
+		Vector3 way = b.xform_inv(r_v.velocity);
+		way.x = _going(way.x, p_stick.x * p_shape.strafe, p_shape.lift, p_shape.grip, p_dt);
+		way.y = _going(way.y, p_stick.z * p_shape.climb, p_shape.lift, p_shape.grip, p_dt);
+		way.z = -_going(-way.z, p_stick.y * (p_stick.y >= 0.0 ? p_shape.speed : p_shape.back), p_shape.accel, p_shape.brake, p_dt);
+		const Vector3 rates(p_shape.pitch, p_shape.turn, p_shape.roll);
+		for (int i = 0; i < 3; ++i) {
+			if (r_v.still != 0 && p_twist[i] == 0.0) {
+				continue; // held as it lies it would never be tipped flat by the ground it is set down on
+			}
+			r_v.whirl[i] = _toward(r_v.whirl[i], p_twist[i] * rates[i], rates[i] * TURN_EASE * p_dt);
 		}
-		heading = _leant(heading, new_up, top);
-		heading -= top * heading.dot(top);
-		heading = heading.length_squared() > 1e-8 ? heading.normalized() : Walker::local_north(top);
-		r_v.rotation = Basis(heading.cross(top), top, -heading).get_rotation_quaternion();
+		r_v.velocity = b.xform(way);
+		const Vector3 from = r_v.position;
+		r_v.position += r_v.velocity * p_dt;
+		const double rate = r_v.whirl.length();
+		if (rate > 0.0) {
+			r_v.rotation = (r_v.rotation * Quaternion(r_v.whirl / rate, rate * p_dt)).normalized();
+		}
+		if (p_walker.gravity > 0.0) {
+			// Round a planet straight on is along the ground, as it is drawn (planet-demo docs/FLATTENED_GROUND.md): level, it
+			// stays level, and what is over it stays over it. Where nothing weighs anything there is no ground to go by.
+			const Vector3 up = p_walker.up_at(from);
+			const Vector3 new_up = p_walker.up_at(r_v.position);
+			const Vector3 c = up.cross(new_up);
+			const double d = up.dot(new_up);
+			if (c.length_squared() > 0.0 && d > 0.0) {
+				const Quaternion round = Quaternion(c.x, c.y, c.z, 1.0 + d).normalized();
+				r_v.rotation = (round * r_v.rotation).normalized();
+				r_v.velocity = round.xform(r_v.velocity);
+			}
+		}
 	}
 
 	// How far a ball at `p_at` is into the ground or a collider, and the way out of it.
@@ -246,17 +260,34 @@ struct ShipBody {
 		return deepest;
 	}
 
-	// What a push `p_n` at `p_arm` from its middle does to it: `p_dv` m/s along p_n, and the turn that goes with it.
+	// How hard it is to turn, for its weight.
+	static double _heft(const FloatShape &p_shape) {
+		return MAX(p_shape.around() * p_shape.around() * 0.4, 0.25);
+	}
+	// The turn a push `p_n` at `p_arm` from its middle gives it: any way at all a ship, what floats only about up.
+	static Vector3 _lever(const FloatShape &p_shape, const Vector3 &p_up, const Vector3 &p_arm, const Vector3 &p_n) {
+		const Vector3 t = p_arm.cross(p_n);
+		return p_shape.ship ? t : p_up * p_up.dot(t);
+	}
+	// How far what a push of 1 m/s is made at gives way: more, the further from its middle.
+	static double _gives(const FloatShape &p_shape, const Vector3 &p_up, const Vector3 &p_arm, const Vector3 &p_n) {
+		return 1.0 + _lever(p_shape, p_up, p_arm, p_n).length_squared() / _heft(p_shape);
+	}
 	static void _pushed(Vessel &r_v, const FloatShape &p_shape, const Vector3 &p_up, const Vector3 &p_arm, const Vector3 &p_n, double p_dv) {
 		r_v.velocity += p_n * p_dv;
-		const double around = p_shape.around();
-		r_v.spin = CLAMP(r_v.spin + p_up.dot(p_arm.cross(p_n)) * p_dv / MAX(around * around * 0.4, 0.25), -1.2, 1.2);
+		const Vector3 turn = _lever(p_shape, p_up, p_arm, p_n) * (p_dv / _heft(p_shape));
+		if (p_shape.ship) {
+			r_v.whirl = (r_v.whirl + Basis(r_v.rotation).xform_inv(turn)).limit_length(WHIRL_MOST);
+		} else {
+			r_v.spin = CLAMP(r_v.spin + p_up.dot(turn), -WHIRL_MOST, WHIRL_MOST);
+		}
 	}
 
 	// Kept out of the ground and whatever is built on it, its speed into them taken off and a little given back.
 	static void meet_world(Vessel &r_v, const FloatShape &p_shape, const Walker &p_walker, double p_dt) {
 		const Vector3 up = p_walker.up_at(r_v.position);
 		bool lies = false;
+		r_v.still = 0;
 		for (uint32_t i = 0; i < p_shape.hull.size(); ++i) {
 			const Vector4 &h = p_shape.hull[i];
 			const Vector3 arm = Basis(r_v.rotation).xform(Vector3(h.x, h.y, h.z));
@@ -266,11 +297,12 @@ struct ShipBody {
 				continue;
 			}
 			r_v.position += n * MIN(depth, PUSH_MOST);
+			r_v.still = 1;
 			const Vector3 at = arm - n * h.w;
-			const double closing = -(r_v.velocity + (up * r_v.spin).cross(at)).dot(n);
+			const double closing = -(r_v.velocity + turning(r_v, p_shape, up).cross(at)).dot(n);
 			if (closing > 0.0) {
 				r_v.knock = MAX(r_v.knock, closing);
-				_pushed(r_v, p_shape, up, at, n, closing * (closing > 1.0 ? 1.0 + BOUNCE : 1.0));
+				_pushed(r_v, p_shape, up, at, n, closing * (closing > 1.0 ? 1.0 + BOUNCE : 1.0) / _gives(p_shape, up, at, n));
 			}
 			lies = lies || n.dot(up) > 0.7;
 		}
@@ -280,7 +312,7 @@ struct ShipBody {
 			if (was > 0.0) {
 				r_v.velocity -= level * (MIN(RUB * p_dt, was) / was);
 			}
-			r_v.spin -= r_v.spin * MIN(2.0 * p_dt, 1.0);
+			r_v.whirl -= r_v.whirl * MIN(p_dt, 1.0);
 		}
 	}
 
@@ -322,9 +354,9 @@ struct ShipBody {
 		const double out = MIN(deepest, PUSH_MOST);
 		r_a.position -= way * (out * share_a);
 		r_b.position += way * (out * share_b);
-		const double closing = ((r_a.velocity + (up * r_a.spin).cross(arm_a)) - (r_b.velocity + (up * r_b.spin).cross(arm_b))).dot(way);
+		const double closing = ((r_a.velocity + turning(r_a, p_a, up).cross(arm_a)) - (r_b.velocity + turning(r_b, p_b, up).cross(arm_b))).dot(way);
 		if (closing > 0.0) {
-			const double dv = closing * (1.0 + BOUNCE);
+			const double dv = closing * (1.0 + BOUNCE) / (share_a * _gives(p_a, up, arm_a, way) + share_b * _gives(p_b, up, arm_b, way));
 			_pushed(r_a, p_a, up, arm_a, -way, dv * share_a);
 			_pushed(r_b, p_b, up, arm_b, way, dv * share_b);
 			r_a.knock = MAX(r_a.knock, closing * share_a);
@@ -350,7 +382,7 @@ inline void step_vessels(LocalVector<Vessel> &r_vessels, const HashMap<int, Floa
 			v.helmsman = 0;
 		}
 		if (shape->ship) {
-			ShipBody::fly(v, *shape, p_walker, stick, p_dt);
+			ShipBody::fly(v, *shape, p_walker, stick, v.held(p_tick) ? v.twist : Vector3(), p_dt);
 			ShipBody::meet_world(v, *shape, p_walker, p_dt);
 			continue;
 		}

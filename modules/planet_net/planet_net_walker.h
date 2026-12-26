@@ -102,6 +102,7 @@ enum WalkerButton : uint16_t {
 	BUTTON_RELOAD = 1024, // pressed, with a gun: reload it
 	BUTTON_STOW = 2048, // pressed, with a gun: stow it on the back, or draw it
 	BUTTON_USE = 4096, // pressed, aboard a raft by its oar: take it, or let it go
+	BUTTON_TURN = 8192, // at a ship's helm: `aim` is how it is turned, about its own axes, not a place (helm_turn)
 };
 
 // What the walker is doing on top of its mode is a move: WalkerAction, in planet_net_moves.h.
@@ -371,7 +372,9 @@ inline WalkerState carry_state(const WalkerState &p_state, const Transform3D &p_
 // flight, an ability's target) turned with it. Moving and yaw are the walker's own, and need nothing.
 inline WalkerInput carry_input(const WalkerInput &p_input, const Basis &p_turn) {
 	WalkerInput in = p_input;
-	in.aim = p_turn.xform(in.aim);
+	if (!(in.buttons & BUTTON_TURN)) {
+		in.aim = p_turn.xform(in.aim); // a ship's own axes went over with it
+	}
 	return in;
 }
 
@@ -555,9 +558,11 @@ struct Walker {
 		Transform3D was; // its frame a tick ago
 		bool ship() const { return space.is_valid(); }
 	};
-	// `r_deck` a tick ago, going as it goes now.
-	static void deck_was(Deck &r_deck, double p_spin, const Vector3 &p_up, double p_dt) {
-		r_deck.was = Transform3D(Basis(p_up, -p_spin * p_dt) * r_deck.xf.basis, r_deck.xf.origin - r_deck.velocity * p_dt);
+	// `r_deck` a tick ago, going as it goes now. `p_turning` rad/s about the world's axes.
+	static void deck_was(Deck &r_deck, const Vector3 &p_turning, double p_dt) {
+		const double rate = p_turning.length();
+		const Basis back = rate > 1e-9 ? Basis(p_turning / rate, -rate * p_dt) : Basis();
+		r_deck.was = Transform3D(back * r_deck.xf.basis, r_deck.xf.origin - r_deck.velocity * p_dt);
 	}
 	LocalVector<Deck> decks;
 	const Deck *deck_of(uint64_t p_id) const {

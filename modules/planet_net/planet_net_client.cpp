@@ -502,7 +502,7 @@ void PlanetNetClient::_gather_bodies() {
 	}
 }
 
-void PlanetNetClient::_push_deck(uint64_t p_id, const FloatShape &p_shape, const Vector3 &p_position, const Quaternion &p_rotation, const Vector3 &p_velocity, double p_spin, bool p_taken, LocalVector<Walker::Deck> &r_decks) const {
+void PlanetNetClient::_push_deck(uint64_t p_id, const FloatShape &p_shape, const Vector3 &p_position, const Quaternion &p_rotation, const Vector3 &p_velocity, const Vector3 &p_turning, bool p_taken, LocalVector<Walker::Deck> &r_decks) const {
 	Walker::Deck d;
 	d.id = p_id;
 	d.xf = p_shape.deck_xf(p_position, p_rotation);
@@ -514,7 +514,7 @@ void PlanetNetClient::_push_deck(uint64_t p_id, const FloatShape &p_shape, const
 	d.mask = p_shape.mask;
 	d.bounds = p_shape.bounds;
 	d.taken = p_taken;
-	Walker::deck_was(d, p_spin, walker.up_at(p_position), 1.0 / TICK_HZ);
+	Walker::deck_was(d, p_turning, 1.0 / TICK_HZ);
 	r_decks.push_back(d);
 }
 
@@ -533,7 +533,7 @@ void PlanetNetClient::_gather_decks(uint32_t p_tick) {
 			if (v == nullptr || int(v->type) != F.key || (V.key != predicted.deck && v->position.distance_squared_to(predicted.position) > near * near)) {
 				continue;
 			}
-			_push_deck(V.key, F.value, v->position, v->rotation, v->velocity, v->spin, v->held(p_tick) && v->helmsman != local_entity, walker.decks);
+			_push_deck(V.key, F.value, v->position, v->rotation, v->velocity, ShipBody::turning(*v, F.value, walker.up_at(v->position)), v->held(p_tick) && v->helmsman != local_entity, walker.decks);
 			const Vessel *before = V.value.at(p_tick - 1);
 			if (before != nullptr) {
 				walker.decks[walker.decks.size() - 1].was = F.value.deck_xf(before->position, before->rotation);
@@ -548,7 +548,7 @@ void PlanetNetClient::_gather_decks(uint32_t p_tick) {
 				continue;
 			}
 			const double on = CLAMP((double(p_tick) - double(s.tick)) / TICK_HZ, 0.0, 0.5);
-			_push_deck(E.key, F.value, s.state.position + s.state.velocity * on, s.state.rotation, s.state.velocity, 0.0,
+			_push_deck(E.key, F.value, s.state.position + s.state.velocity * on, s.state.rotation, s.state.velocity, Vector3(),
 					(s.state.pose & 1) && !(predicted.flags & FLAG_HELM), walker.decks);
 		}
 	}
@@ -560,7 +560,7 @@ void PlanetNetClient::_gather_drawn_decks(LocalVector<Walker::Deck> &r_decks) co
 		Vessel v;
 		const FloatShape *shape = V.value.ticks.is_empty() ? nullptr : float_types.getptr(int(V.value.ticks[0].type));
 		if (shape != nullptr && shape->ship && _drawn_vessel(V.key, v)) {
-			_push_deck(V.key, *shape, v.position, v.rotation, v.velocity, v.spin, false, r_decks);
+			_push_deck(V.key, *shape, v.position, v.rotation, v.velocity, ShipBody::turning(v, *shape, walker.up_at(v.position)), false, r_decks);
 		}
 	}
 	for (const KeyValue<uint64_t, Tracked> &E : tracked) {
@@ -570,7 +570,7 @@ void PlanetNetClient::_gather_drawn_decks(LocalVector<Walker::Deck> &r_decks) co
 		const FloatShape *shape = float_types.getptr(int(E.value.samples[0].state.type));
 		EntityState s;
 		if (shape != nullptr && shape->ship && _sample(E.key, s)) {
-			_push_deck(E.key, *shape, s.position, s.rotation, s.velocity, 0.0, false, r_decks);
+			_push_deck(E.key, *shape, s.position, s.rotation, s.velocity, Vector3(), false, r_decks);
 		}
 	}
 }
@@ -621,6 +621,7 @@ void PlanetNetClient::_steer(uint32_t p_tick, const WalkerState &p_state, const 
 	if (v != nullptr) {
 		v->helmsman = local_entity;
 		v->stick = helm_stick(p_input);
+		v->twist = helm_turn(p_input);
 		v->stick_until = p_tick + STICK_TICKS;
 	}
 }
@@ -761,8 +762,11 @@ Dictionary PlanetNetClient::get_vessel(int64_t p_id) const {
 	const bool held = v.held(uint32_t(MAX(_display_moment(), 0.0)));
 	d["helmsman"] = held ? int64_t(v.helmsman) : int64_t(0);
 	d["stick"] = held ? v.stick : Vector3();
+	d["turn"] = held ? v.twist : Vector3();
 	d["velocity"] = v.velocity;
-	d["spin"] = v.spin;
+	const FloatShape *shape = float_types.getptr(int(v.type));
+	d["spin"] = shape != nullptr && shape->ship ? double(v.whirl.y) : v.spin;
+	d["whirl"] = v.whirl;
 	d["knock"] = v.knock;
 	d["up"] = Basis(v.rotation).get_column(1);
 	return d;

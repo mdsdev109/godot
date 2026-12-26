@@ -203,10 +203,12 @@ private:
 		// last, and who is at its oar -- the player, or 0 for one on another server (set_float_stick) -- with the
 		// stick they hold, good until `stick_until`. `shove` is what has been pushed into it since.
 		double spin = 0.0;
+		Vector3 whirl; // a ship's, about its own axes
 		double level = NAN;
 		uint8_t still = 0;
 		uint64_t helmsman = 0;
 		Vector3 stick;
+		Vector3 twist; // how a ship is turned (Vessel)
 		uint32_t stick_until = 0;
 		double knock = 0.0; // m/s it met something at, its last tick
 		// Where a vessel was a tick before `was_tick`: what goes with whoever is aboard went from there.
@@ -606,7 +608,7 @@ public:
 	}
 	// A player or an NPC put aboard a vessel, at a place on it.
 	void put_aboard(int64_t p_id, int64_t p_vessel, const Vector3 &p_berth);
-	// A vessel as it is: {helmsman, stick (right, ahead, up), velocity, spin, knock}, or {}.
+	// A vessel as it is: {helmsman, stick (right, ahead, up), turn, velocity, spin (about its up), whirl, knock}, or {}.
 	Dictionary get_vessel(int64_t p_id) const;
 	PackedInt64Array get_deck_riders(int64_t p_id) const;
 

@@ -60,7 +60,7 @@ constexpr int CHANNEL_STATE = 1;
 constexpr int CHANNEL_WORLD = 2;
 constexpr int CHANNEL_COUNT = 3;
 
-constexpr uint16_t PROTOCOL_VERSION = 32; // 31: the sea carries what is in it, guns are used in it (the same wire, another walker)
+constexpr uint16_t PROTOCOL_VERSION = 33; // 33: a ship turns about all three of its axes; 31: the sea carries what is in it, guns are used in it (the same wire, another walker)
 
 enum MessageType : uint8_t {
 	MSG_HELLO = 1, // client -> server: u16 version, u8 flags (HelloFlags), u16 n, n bytes of player key

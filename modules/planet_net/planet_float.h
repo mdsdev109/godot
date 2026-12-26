@@ -52,7 +52,7 @@ struct FloatShape {
 	bool rolls = false; // down a slope, about its length: a log
 	double mass = 1.0; // against the others it bumps
 	double thrust = 1.7; // m/s^2 at full stick
-	double turn = 0.6; // rad/s
+	double turn = 0.6; // rad/s, about its up
 	int circles = 3; // along its length, for what bumps into it
 	double circle = 0.3; // their radius
 	double circle_at = 0.8; // the outermost, of half_z
@@ -71,11 +71,12 @@ struct FloatShape {
 	double back = 5.0; // and astern
 	double accel = 3.0; // m/s^2, gathering way
 	double brake = 4.5; // losing it
-	double grip = 5.0; // m/s^2 taken off its going sideways
-	double climb = 7.0; // m/s, up and down
-	double lift = 3.0; // m/s^2, up and down
-	double bank = 0.14; // rad it leans into a turn at full speed
-	double nose = 0.10; // rad its nose goes up in a climb
+	double strafe = 6.0; // m/s, to either side
+	double climb = 7.0; // m/s, along its own up and down
+	double lift = 3.0; // m/s^2, gathering either of those
+	double grip = 5.0; // m/s^2 taken off its going any way but the one it is steered
+	double pitch = 0.32; // rad/s, its nose up and down
+	double roll = 0.5; // rad/s, about its length
 
 	bool take(const Dictionary &p_shape) {
 		half_x = p_shape.get("half_x", half_x);
@@ -104,8 +105,9 @@ struct FloatShape {
 			grip = p_shape.get("grip", grip);
 			climb = p_shape.get("climb", climb);
 			lift = p_shape.get("lift", lift);
-			bank = p_shape.get("bank", bank);
-			nose = p_shape.get("nose", nose);
+			strafe = p_shape.get("strafe", strafe);
+			pitch = p_shape.get("pitch", pitch);
+			roll = p_shape.get("roll", roll);
 			top = 0.0;
 			half_x = bounds.size.x * 0.5;
 			half_z = bounds.size.z * 0.5;
