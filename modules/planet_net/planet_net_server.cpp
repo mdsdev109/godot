@@ -2002,7 +2002,13 @@ void PlanetNetServer::set_float_stick(int64_t p_id, const Vector2 &p_stick) {
 	if (e == nullptr) {
 		return;
 	}
+	// Whoever stands at its helm here, a mirror of another server's: named, or they would take it that someone else has it.
 	e->helmsman = 0;
+	for (const KeyValue<uint64_t, Entity> &E : entities) {
+		if (E.value.walk.deck == uint64_t(p_id) && (E.value.walk.flags & FLAG_HELM)) {
+			e->helmsman = E.key;
+		}
+	}
 	e->stick = Vector3(p_stick.x, p_stick.y, 0.0);
 	e->stick_until = tick + uint32_t(TICK_HZ / 2);
 }
