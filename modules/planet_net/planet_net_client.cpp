@@ -1428,7 +1428,7 @@ void PlanetNetClient::_handle(const LocalVector<uint8_t> &p_data) {
 			end.x = r.f64();
 			end.y = r.f64();
 			end.z = r.f64();
-			landed["end"] = end;
+			landed["end"] = _drawn_point(end, uint32_t(int(landed["tick"])));
 			landed["target"] = int64_t(r.u64());
 			if (r.ok()) {
 				emit_signal(SNAME("shot_landed"), landed);

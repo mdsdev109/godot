@@ -134,6 +134,7 @@ inline void carry_vessel(Vessel &r_v, const Transform3D &p_carry) {
 
 struct ShipBody {
 	static constexpr double BOUNCE = 0.12; // of the speed it met something at, given back
+	static constexpr double RIGHTS = 0.5; // rad/s it is brought upright at, far over
 	static constexpr double RUB = 5.0; // m/s^2 the ground it lies on takes off it
 	static constexpr double PUSH_MOST = 1.0; // m a tick, out of what it is in
 
@@ -143,10 +144,24 @@ struct ShipBody {
 	}
 
 	// A tick of flight: way gathered and lost, turned, leant into the turn, moved.
+	// `p_way`, turned as `p_from` is onto `p_to` by the shortest way round: how a heading over the ground and the way the nose
+	// points go into one another, however far over it is. (Laid flat instead, a nose straight down heads nowhere: rounding
+	// chose a way, and it was whipped round to that.) Upside down there is no shortest way, and it is over the nose.
+	static Vector3 _leant(const Vector3 &p_way, const Vector3 &p_from, const Vector3 &p_to) {
+		const double d = p_from.dot(p_to);
+		if (d < -0.99999) {
+			return p_way;
+		}
+		const Vector3 c = p_from.cross(p_to);
+		return p_way * d + c.cross(p_way) + c * (c.dot(p_way) / (1.0 + d));
+	}
+
 	static void fly(Vessel &r_v, const FloatShape &p_shape, const Walker &p_walker, const Vector3 &p_stick, double p_dt) {
-		const Vector3 up = p_walker.up_at(r_v.position);
+		// Where nothing weighs anything there is no up but its own, and nothing to lean against.
 		const Basis b(r_v.rotation);
-		Vector3 ahead = -b.get_column(2);
+		const bool weightless = p_walker.gravity <= 0.0;
+		const Vector3 up = weightless ? b.get_column(1).normalized() : p_walker.up_at(r_v.position);
+		Vector3 ahead = _leant(-b.get_column(2), b.get_column(1), up);
 		ahead -= up * ahead.dot(up);
 		ahead = ahead.length_squared() > 1e-8 ? ahead.normalized() : Walker::local_north(up);
 		const Vector3 right = ahead.cross(up);
@@ -164,17 +179,23 @@ struct ShipBody {
 		r_v.velocity = ahead * along + right * side + up * rise;
 		r_v.position += r_v.velocity * p_dt;
 
-		const Vector3 new_up = p_walker.up_at(r_v.position);
+		const Vector3 new_up = weightless ? up : p_walker.up_at(r_v.position);
 		Vector3 heading = ahead.rotated(up, r_v.spin * p_dt);
-		const double leans = -r_v.spin / MAX(p_shape.turn, 1e-3) * way * p_shape.bank;
-		const double lifts = rise / MAX(p_shape.climb, 0.1) * p_shape.nose;
+		const double leans = weightless ? 0.0 : -r_v.spin / MAX(p_shape.turn, 1e-3) * way * p_shape.bank;
+		const double lifts = weightless ? 0.0 : rise / MAX(p_shape.climb, 0.1) * p_shape.nose;
 		const Vector3 lie = (new_up + right * leans - ahead * lifts).normalized();
 		Vector3 top = b.get_column(1);
-		top = (top + (lie - top) * MIN(1.4 * p_dt, 1.0)).normalized();
-		if (top.dot(new_up) < 0.5) {
-			top = new_up;
+		if (top.dot(lie) > 0.85) {
+			top = (top + (lie - top) * MIN(1.4 * p_dt, 1.0)).normalized();
+		} else {
+			// Far over -- come in from where up was another way: brought upright at a rate, not all at once.
+			Vector3 axis = top.cross(lie);
+			axis = axis.length_squared() > 1e-8 ? axis.normalized() : ahead;
+			top = top.rotated(axis, MIN(RIGHTS * p_dt, top.angle_to(lie))).normalized();
 		}
-		heading = (heading - top * heading.dot(top)).normalized();
+		heading = _leant(heading, new_up, top);
+		heading -= top * heading.dot(top);
+		heading = heading.length_squared() > 1e-8 ? heading.normalized() : Walker::local_north(top);
 		r_v.rotation = Basis(heading.cross(top), top, -heading).get_rotation_quaternion();
 	}
 
