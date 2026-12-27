@@ -134,6 +134,7 @@ void JoltPlanetShape3D::set_data(const Variant &p_data) {
 	new_field.mountain_amplitude = data.get("mountain_amplitude", 0.0);
 	new_field.mountain_ridge = data.get("mountain_ridge", 0.0);
 	new_field.plan_freedom = data.get("plan_freedom", false);
+	new_field.cliff_strength = data.get("cliff_strength", 0.0);
 	new_field.terrace_step = data.get("terrace_step", 0.0);
 	new_field.terrace_riser = data.get("terrace_riser", 0.2);
 	new_field.plateau_height = data.get("plateau_height", 0.0);

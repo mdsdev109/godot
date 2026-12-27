@@ -301,6 +301,13 @@ void PlanetField3D::set_plan_freedom(bool p_v) {
 }
 bool PlanetField3D::get_plan_freedom() const { return data.plan_freedom; }
 
+void PlanetField3D::set_cliff_strength(real_t p_v) {
+	ERR_FAIL_COND_MSG(p_v < 0.0 || p_v > 1.0, "PlanetField3D cliff_strength is out of range.");
+	data.cliff_strength = p_v;
+	emit_changed();
+}
+real_t PlanetField3D::get_cliff_strength() const { return data.cliff_strength; }
+
 void PlanetField3D::set_terrace_step(real_t p_v) {
 	ERR_FAIL_COND_MSG(p_v < 0, "PlanetField3D terrace_step cannot be negative.");
 	data.terrace_step = p_v;
@@ -645,6 +652,8 @@ void PlanetField3D::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("get_mountain_ridge"), &PlanetField3D::get_mountain_ridge);
 	ClassDB::bind_method(D_METHOD("set_plan_freedom", "value"), &PlanetField3D::set_plan_freedom);
 	ClassDB::bind_method(D_METHOD("get_plan_freedom"), &PlanetField3D::get_plan_freedom);
+	ClassDB::bind_method(D_METHOD("set_cliff_strength", "value"), &PlanetField3D::set_cliff_strength);
+	ClassDB::bind_method(D_METHOD("get_cliff_strength"), &PlanetField3D::get_cliff_strength);
 	ClassDB::bind_method(D_METHOD("set_terrace_step", "value"), &PlanetField3D::set_terrace_step);
 	ClassDB::bind_method(D_METHOD("get_terrace_step"), &PlanetField3D::get_terrace_step);
 	ClassDB::bind_method(D_METHOD("set_terrace_riser", "value"), &PlanetField3D::set_terrace_riser);
@@ -734,6 +743,7 @@ void PlanetField3D::_bind_methods() {
 	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "mountain_amplitude", PROPERTY_HINT_RANGE, "0,8,0.001"), "set_mountain_amplitude", "get_mountain_amplitude");
 	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "mountain_ridge", PROPERTY_HINT_RANGE, "0,4,0.001"), "set_mountain_ridge", "get_mountain_ridge");
 	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "plan_freedom"), "set_plan_freedom", "get_plan_freedom");
+	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "cliff_strength", PROPERTY_HINT_RANGE, "0,1,0.001"), "set_cliff_strength", "get_cliff_strength");
 	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "terrace_step", PROPERTY_HINT_RANGE, "0,1000,0.1,or_greater,suffix:m"), "set_terrace_step", "get_terrace_step");
 	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "terrace_riser", PROPERTY_HINT_RANGE, "0.02,1,0.001"), "set_terrace_riser", "get_terrace_riser");
 	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "plateau_height", PROPERTY_HINT_RANGE, "0,1000,0.1,or_greater,suffix:m"), "set_plateau_height", "get_plateau_height");

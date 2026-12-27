@@ -47,12 +47,17 @@
 // continent, and h is the sum of every level's paint, bilinear in each. The grids nest exactly (a coarse sample is
 // every other fine one), so a coarse level's bilinear restricted to a fine cell is bilinear there: the levels add.
 //
-// Paint is kept as whole numbers of UNIT metres. A stroke arrives as additions to grid points -- worked out once, by
+// CLEARED ground: how much of the field's cliffs (planet_cliffs.h) a brush has taken away, 0 to 1, painted and added up as the
+// height is, on six more faces, 6 to 11 -- so it goes everywhere the height goes, stored, sent, hashed and drawn, with nothing
+// of its own. A cliff is steeper than any grid of paint can follow: flattened by height alone it left steps of metres between
+// the grid's points. Flatten, Set and Smooth clear it as far as they go; Raise and Lower carry it along.
+//
+// Paint is kept as whole numbers of UNIT metres (of a clearing, CLEAR_UNIT). A stroke arrives as additions to grid points -- worked out once, by
 // the server, from the ground as it was (flatten and smooth depend on it) -- and integer additions give the same bits
 // in any order: every machine that has received the same strokes has the same ground, whatever order they came in.
 //
 // The VIEW pyramid is for drawing at a distance: view level K is h filtered down to level K's grid (a tent of the
-// level below where that level has a tile, h itself where it has none). Level 0's view is h exactly. A tile has a
+// level below where that level has a tile, h itself where it has none -- so the finest view anywhere is h exactly). A tile has a
 // view where some paint at its level or finer lies in it; anywhere else the next coarser view is exact already.
 //
 // Snapshots are immutable and shared: the physics threads resolve one and keep it while they build, and an edit makes
@@ -80,6 +85,9 @@ using PlanetHeightTileRef = std::shared_ptr<const PlanetHeightTile>;
 
 struct PlanetHeightEditsData {
 	static constexpr double UNIT = 1.0 / 1024.0; // metres a paint step
+	static constexpr double CLEAR_UNIT = 1.0 / 1048576.0; // of the cliffs, a step of a clearing
+	static constexpr int CLEAR = 6; // the first of the six faces it is painted on
+	static constexpr int FACES = 12;
 	static constexpr int MAX_LEVELS = 16;
 	// The finest spacing aimed for, and the most tiles a face axis may have at level 0 (the renderer's index grows
 	// with it: on a 150 km planet level 0 is then about 4.6 m).
@@ -91,8 +99,10 @@ struct PlanetHeightEditsData {
 	uint32_t tiles0 = 1; // tiles a face axis at level 0, a power of two
 	HashMap<uint64_t, PlanetHeightTileRef> tiles;
 	uint32_t paint_levels = 0; // bit L set: level L has paint somewhere
+	uint32_t clear_levels = 0; // and of the cliffs' clearing
 	double max_abs = 0.0; // |h| is never more
 	double max_gradient = 0.0; // |grad h| per metre of surface is never more
+	double max_clear_gradient = 0.0; // nor the clearing's
 	uint64_t version = 0;
 
 	static uint64_t key(const int p_level, const int p_face, const uint32_t p_ti, const uint32_t p_tj) {
@@ -114,7 +124,9 @@ struct PlanetHeightEditsData {
 
 	// h at a direction: the sum of every level's paint, bilinear in each.
 	double sample(const Vector3 &p_dir) const;
-	// One level's paint, in metres, at the level's grid coordinates (fractional) on `p_face`.
+	// How much of the cliffs is taken away there, 0 to 1.
+	double sample_cleared(const Vector3 &p_dir) const;
+	// One level's paint, in metres (from face CLEAR on, of the cliffs), at the level's grid coordinates (fractional) on `p_face`.
 	double paint_at(int p_level, int p_face, double p_fx, double p_fy) const;
 	// h at a grid point of `p_level` (exact: every level's bilinear is exact at it).
 	double h_at_grid(int p_level, int p_face, int64_t p_x, int64_t p_y) const;
@@ -137,7 +149,7 @@ enum PlanetBrushMode {
 	PLANET_BRUSH_RAISE = 0,
 	PLANET_BRUSH_LOWER = 1,
 	PLANET_BRUSH_FLATTEN = 2, // towards a radius, by `strength` of the way
-	PLANET_BRUSH_SMOOTH = 3, // towards the mean of its neighbours, by `strength` of the way
+	PLANET_BRUSH_SMOOTH = 3, // towards the mean of its neighbours -- on cliffs, of a quarter of the brush round it -- by `strength` of the way
 	PLANET_BRUSH_SET = 4, // to a radius, all the way
 };
 
@@ -151,7 +163,7 @@ struct PlanetBrushStamp {
 	int level = -1; // the level painted; -1 by the radius
 };
 
-// A stroke's change, as sent and kept: [format 1, level, count, then count x (face, x, y, delta in UNIT)].
+// A stroke's change, as sent and kept: [format 1, level, count, then count x (face, x, y, delta in UNIT or CLEAR_UNIT)].
 namespace PlanetHeightEdits {
 // The additions a stamp makes, worked out from `p_field` (its edits included) as it stands. Deterministic.
 Vector<int32_t> make_stamp(const PlanetFieldData &p_field, const PlanetHeightEditsData &p_edits, const PlanetBrushStamp &p_stamp);

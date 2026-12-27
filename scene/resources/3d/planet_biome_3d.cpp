@@ -183,6 +183,9 @@ PlanetMacroMap3D::~PlanetMacroMap3D() {
 // Replaces the registered map with the current data. Called after anything that produces new texels,
 // so a shape resolving the id always gets what the inspector is showing.
 void PlanetMacroMap3D::_republish() {
+	if (data != nullptr) {
+		data->measure();
+	}
 	PlanetMacroMapRegistry::unregister_map(registry_id);
 	registry_id = data != nullptr ? PlanetMacroMapRegistry::register_map(data) : 0;
 }

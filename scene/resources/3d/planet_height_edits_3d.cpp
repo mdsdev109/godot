@@ -203,6 +203,10 @@ double PlanetHeightEdits3D::sample(const Vector3 &p_dir) const {
 	return current ? current->sample(p_dir.normalized()) : 0.0;
 }
 
+double PlanetHeightEdits3D::sample_cleared(const Vector3 &p_dir) const {
+	return current ? current->sample_cleared(p_dir.normalized()) : 0.0;
+}
+
 PackedInt64Array PlanetHeightEdits3D::take_changed_view_tiles() {
 	PackedInt64Array out;
 	HashSet<uint64_t> seen;
@@ -293,6 +297,7 @@ void PlanetHeightEdits3D::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("has_applied", "id"), &PlanetHeightEdits3D::has_applied);
 	ClassDB::bind_method(D_METHOD("get_state"), &PlanetHeightEdits3D::get_state);
 	ClassDB::bind_method(D_METHOD("sample", "dir"), &PlanetHeightEdits3D::sample);
+	ClassDB::bind_method(D_METHOD("sample_cleared", "dir"), &PlanetHeightEdits3D::sample_cleared);
 	ClassDB::bind_method(D_METHOD("take_changed_view_tiles"), &PlanetHeightEdits3D::take_changed_view_tiles);
 	ClassDB::bind_method(D_METHOD("get_view_tile", "key"), &PlanetHeightEdits3D::get_view_tile);
 	ClassDB::bind_method(D_METHOD("get_view_tile_keys", "level"), &PlanetHeightEdits3D::get_view_tile_keys, DEFVAL(-1));

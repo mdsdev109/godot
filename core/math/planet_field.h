@@ -33,6 +33,7 @@
 #include "core/math/planet_det_math.h"
 #include "core/math/math_funcs.h"
 #include "core/math/planet_biome.h"
+#include "core/math/planet_cliffs.h"
 #include "core/math/planet_coast.h"
 #include "core/math/planet_hash_noise.h"
 #include "core/math/planet_height_edits.h"
@@ -333,6 +334,9 @@ struct PlanetFieldData {
 	// elevation, terraces, plateaus and landforms. Off by default, when the channel is the climate's unused weirdness.
 	bool plan_freedom = false;
 
+	// Cliffs: blocks of rock wherever the macro map is steep (planet_cliffs.h). 0 has none, 1 all of them.
+	double cliff_strength = 0.0;
+
 	// Globally aligned vertical spacing between terrain shelves, in metres. Individual biomes blend
 	// their terrace strength, but not the spacing: changing the spacing across climate boundaries
 	// would drag every height band sideways in the same way spatially varying noise frequency does.
@@ -414,6 +418,20 @@ struct PlanetFieldData {
 			r_landform[0] = b.landform_strength * freedom;
 			r_landform[1] = b.hill_strength * freedom;
 		}
+	}
+
+	// Height the cliffs add at a point: the macro map's steep ground as blocks, held back where the plan holds the ground.
+	double cliff_offset(const Vector3 &p_unit_dir) const {
+		if (cliff_strength <= 0.0 || !use_biomes()) {
+			return 0.0;
+		}
+		// Less what terraforming has cleared of them.
+		const double left = height_edits ? 1.0 - height_edits->sample_cleared(p_unit_dir) : 1.0;
+		if (left <= 0.0) {
+			return 0.0;
+		}
+		const double freedom = plan_freedom ? double(macro_map->sample(p_unit_dir).weirdness) : 1.0;
+		return left * PlanetCliff::offset(*macro_map, macro_height_scale, base_radius, p_unit_dir, cliff_strength * MIN(freedom, 1.0));
 	}
 
 	// Height the landforms add at a point, given the blended landform and hill strengths.
@@ -507,9 +525,11 @@ struct PlanetFieldData {
 		// union with that covers every mix reachable after renormalization.
 		r_shape_min = t_lo < 0.f ? t_lo : 0.f;
 		r_shape_max = t_hi > 1.f ? t_hi : 1.f;
-		r_max_amp = amplitude * double(max_amp_scale) * (1.0 + mountain_amplitude);
-		r_min_offset = amplitude * double(min_base) - macro_height_scale * 0.5;
-		r_max_offset = amplitude * double(max_base) + macro_height_scale * 0.5;
+		const double map_min = double(macro_map->height_min);
+		const double map_max = double(macro_map->height_max);
+		r_max_amp = amplitude * double(max_amp_scale) * (1.0 + mountain_amplitude * map_max);
+		r_min_offset = amplitude * double(min_base) + macro_height_scale * (map_min - 0.5);
+		r_max_offset = amplitude * double(max_base) + macro_height_scale * (map_max - 0.5);
 		// The shelf differs from its input by at most the width of one bench: just below the riser the
 		// input has climbed (1 - riser) / 2 of a step and the shelf has not moved. This was a quarter
 		// step when the riser was half the step, and was not updated when it narrowed to a fifth, which
@@ -537,6 +557,10 @@ struct PlanetFieldData {
 			const double tier = PlanetLandform::max_tier(landforms.minor, false);
 			r_max_offset += 8.0 * s * (landforms.minor.height + tier);
 			r_min_offset -= 8.0 * s * tier;
+		}
+		if (cliff_strength > 0.0) {
+			r_max_offset += cliff_strength * PlanetCliff::MAX_RISE;
+			r_min_offset -= cliff_strength * PlanetCliff::MAX_FALL;
 		}
 	}
 
@@ -573,7 +597,7 @@ struct PlanetFieldData {
 		float landform_strength[2] = { 0.f, 0.f };
 		const double unshelved = eval_unshelved_offset(p_unit_dir, terrace_strength, plateau_strength, landform_strength);
 		const double offset = apply_terracing(unshelved, terrace_strength) + plateau_offset(p_unit_dir, plateau_strength)
-				+ landform_offset(p_unit_dir, landform_strength);
+				+ landform_offset(p_unit_dir, landform_strength) + cliff_offset(p_unit_dir);
 		return apply_floor(base_radius + coast_offset(p_unit_dir, offset) + edit_offset(p_unit_dir));
 	}
 
@@ -647,7 +671,8 @@ struct PlanetFieldData {
 					p_scratch_x[i], p_scratch_y[i], p_scratch_z[i],
 					local_fbm, local_shape, warp, float(slope_erosion), float(local_amplitude));
 			const double offset = apply_terracing(base_offset + local_amplitude * double(p_noise[i]), terrace_strength)
-					+ plateau_offset(p_dirs[i], plateau_strength) + landform_offset(p_dirs[i], landform_strength);
+					+ plateau_offset(p_dirs[i], plateau_strength) + landform_offset(p_dirs[i], landform_strength)
+					+ cliff_offset(p_dirs[i]);
 			r_radius[i] = apply_floor(base_radius + coast_offset(p_dirs[i], offset) + edit_offset(p_dirs[i]));
 		}
 	}
@@ -677,7 +702,7 @@ struct PlanetFieldData {
 			float min_base = 0.f;
 			float max_base = 0.f;
 			biomes.extremes(max_amp_scale, max_freq, max_rough, min_base, max_base);
-			worst_amplitude = amplitude * double(max_amp_scale) * (1.0 + mountain_amplitude);
+			worst_amplitude = amplitude * double(max_amp_scale) * (1.0 + mountain_amplitude * double(macro_map->height_max));
 			if (max_freq > 0.f) {
 				period = double(fbm.period) / double(max_freq);
 			}
@@ -738,6 +763,11 @@ struct PlanetFieldData {
 			result += double(biomes.max_landform_strength()) * PlanetLandform::layer_lipschitz(landforms, landforms.major, true);
 			result += double(biomes.max_hill_strength()) * PlanetLandform::layer_lipschitz(landforms, landforms.minor, false);
 		}
+		// A cliff's face is as many times steeper than the map as the three sizes are together, over sides of their own; the
+		// blocks also come in with the map's slope, tens of metres of them. Checked, as the noise's constant is, by measurement.
+		if (cliff_strength > 0.0 && use_biomes()) {
+			result += cliff_strength * (60.0 + 20.0 * macro_height_scale * macro_map->max_height_gradient_per_metre(base_radius));
+		}
 		if (use_coast()) {
 			const double outline_slope = double(coast.noise_amplitude) * 2.24 * PERLIN_3D_LIPSCHITZ_PER_LATTICE_UNIT / double(coast.noise_period);
 			const double profile_slope = 2.0 + double(coast.cliff_height) / double(coast.cliff_width);
@@ -746,7 +776,7 @@ struct PlanetFieldData {
 		}
 		// Terraforming's slope adds on top of whatever the ground had (planet_height_edits.h).
 		if (height_edits) {
-			result += height_edits->max_gradient;
+			result += height_edits->max_gradient + cliff_strength * PlanetCliff::MAX_RISE * height_edits->max_clear_gradient;
 		}
 		return result;
 	}
@@ -831,7 +861,7 @@ inline bool planet_field_equal(const PlanetFieldData &a, const PlanetFieldData &
 			a.floor_radius != b.floor_radius || a.sea_level_radius != b.sea_level_radius ||
 			a.dig_margin != b.dig_margin ||
 			a.macro_height_scale != b.macro_height_scale || a.mountain_amplitude != b.mountain_amplitude ||
-			a.mountain_ridge != b.mountain_ridge || a.plan_freedom != b.plan_freedom || a.terrace_step != b.terrace_step ||
+			a.mountain_ridge != b.mountain_ridge || a.plan_freedom != b.plan_freedom || a.cliff_strength != b.cliff_strength || a.terrace_step != b.terrace_step ||
 			a.terrace_riser != b.terrace_riser || a.plateau_height != b.plateau_height ||
 			a.plateau_period != b.plateau_period || a.plateau_levels != b.plateau_levels ||
 			a.plateau_edge != b.plateau_edge || a.plateau_spread != b.plateau_spread ||
