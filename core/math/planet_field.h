@@ -334,7 +334,7 @@ struct PlanetFieldData {
 	// elevation, terraces, plateaus and landforms. Off by default, when the channel is the climate's unused weirdness.
 	bool plan_freedom = false;
 
-	// Cliffs: blocks of rock wherever the macro map is steep (planet_cliffs.h). 0 has none, 1 all of them.
+	// Cliffs: walls of rock wherever the macro map is steep (planet_cliffs.h). 0 has none, 1 all of them.
 	double cliff_strength = 0.0;
 
 	// Globally aligned vertical spacing between terrain shelves, in metres. Individual biomes blend
@@ -420,7 +420,7 @@ struct PlanetFieldData {
 		}
 	}
 
-	// Height the cliffs add at a point: the macro map's steep ground as blocks, held back where the plan holds the ground.
+	// Height the cliffs add at a point: the macro map's steep ground as walls and ledges, held back where the plan holds the ground.
 	double cliff_offset(const Vector3 &p_unit_dir) const {
 		if (cliff_strength <= 0.0 || !use_biomes()) {
 			return 0.0;
@@ -763,8 +763,8 @@ struct PlanetFieldData {
 			result += double(biomes.max_landform_strength()) * PlanetLandform::layer_lipschitz(landforms, landforms.major, true);
 			result += double(biomes.max_hill_strength()) * PlanetLandform::layer_lipschitz(landforms, landforms.minor, false);
 		}
-		// A cliff's face is as many times steeper than the map as the three sizes are together, over sides of their own; the
-		// blocks also come in with the map's slope, tens of metres of them. Checked, as the noise's constant is, by measurement.
+		// A cliff's face is several times steeper than the map, over the plates' sides; they
+		// also come in with the map's slope, tens of metres of them. Checked, as the noise's constant is, by measurement.
 		if (cliff_strength > 0.0 && use_biomes()) {
 			result += cliff_strength * (60.0 + 20.0 * macro_height_scale * macro_map->max_height_gradient_per_metre(base_radius));
 		}
