@@ -78,6 +78,8 @@ void PlanetNetClient::disconnect_from_server() {
 	teleports_requested = 0;
 	teleport_restart = false;
 	carry_active = false;
+	vessels.clear();
+	vessels_tick = 0;
 	if (was) {
 		emit_signal(SNAME("disconnected"));
 	}
@@ -148,12 +150,12 @@ void PlanetNetClient::_poll_standby() {
 				const uint16_t version = r.u16();
 				const uint16_t sid = r.u16();
 				const uint64_t entity = r.u64();
-				r.f64(); // region radius
-				r.u32(); // regions per edge
+				const double region_radius = r.f64();
+				const uint32_t region_resolution = r.u32();
 				// The welcome's layout is MSG_WELCOME's (the case below): a field missing here reads every
 				// one after it wrong -- the volume cell (protocol 21) once did, and switches were corrected.
 				const double volume_cell = r.f64();
-				r.f64(); // walk speed
+				const double walk_speed = r.f64();
 				r.u64(); // move hash
 				Transform3D carry;
 				bool carried = false;
@@ -170,7 +172,14 @@ void PlanetNetClient::_poll_standby() {
 				if (entity == 0) {
 					standby_ready = true;
 				} else {
+					// The next server may be another planet's, of another size: every position it sends is an offset
+					// from one of its regions. Left as they were, all there -- its people, its deer, a raft just
+					// built -- was drawn kilometres off (planet-demo docs/INVARIANTS.md).
+					regions.radius = region_radius;
+					regions.resolution = region_resolution;
 					regions.volume_cell = volume_cell;
+					walker.radius = region_radius;
+					walker.speed = walk_speed;
 					LocalVector<LocalVector<uint8_t>> early;
 					SWAP(early, standby_early);
 					_promote(sid, entity, carried ? &carry : nullptr);
@@ -239,14 +248,45 @@ void PlanetNetClient::_promote(uint16_t p_server_id, uint64_t p_entity, const Tr
 	switched_at = clock;
 	++switch_count;
 	_send_look();
+	vessels_tick = 0; // the next word of them is this server's
 	if (p_carry != nullptr) {
+		HashSet<uint64_t> kept;
 		// Into another zone (planet-demo docs/SYSTEM_WORLD.md, "Zone moves"): the new server has our player
 		// where the old one did, carried into its frame; so is everything we predicted, and our inputs up to
 		// now are replayed turned, as the server applies them -- the switch costs no correction.
 		const Basis turn = p_carry->basis.orthonormalized();
-		predicted = carry_state(predicted, *p_carry);
+		// With what it stands on, which comes too (planet-demo docs/SHIPS.md).
+		predicted = carry_state(predicted, *p_carry, true);
 		for (Frame &f : frames) {
-			f.state = carry_state(f.state, *p_carry);
+			f.state = carry_state(f.state, *p_carry, true);
+		}
+		const Quaternion turn_q = turn.get_quaternion();
+		for (KeyValue<uint64_t, VesselTrack> &V : vessels) {
+			for (Vessel &v : V.value.ticks) {
+				carry_vessel(v, *p_carry);
+			}
+			V.value.off = turn.xform(V.value.off);
+			V.value.off_turn = (turn_q * V.value.off_turn * turn_q.inverse()).normalized();
+		}
+		// It and everyone on it are the same there, by the same ids: their states moved into the new frame, and kept
+		// until the new server has said. Nothing else of the old zone's is.
+		for (KeyValue<uint64_t, Tracked> &E : tracked) {
+			if (E.value.samples.is_empty()) {
+				continue;
+			}
+			const EntityState &newest = E.value.samples[E.value.samples.size() - 1].state;
+			const bool aboard = newest.frame != 0 && newest.frame == predicted.deck;
+			if (predicted.deck == 0 || (E.key != predicted.deck && !aboard)) {
+				continue;
+			}
+			for (Sample &sample : E.value.samples) {
+				if (sample.state.frame == 0) {
+					sample.state.position = p_carry->xform(sample.state.position);
+					sample.state.velocity = turn.xform(sample.state.velocity);
+					sample.state.rotation = (turn_q * sample.state.rotation).normalized();
+				}
+			}
+			kept.insert(E.key);
 		}
 		smoothing = turn.xform(smoothing);
 		carry_active = true;
@@ -258,7 +298,15 @@ void PlanetNetClient::_promote(uint16_t p_server_id, uint64_t p_entity, const Tr
 		link().send(peers[primary], CHANNEL_CONTROL, w.data(), true);
 		// What the old server showed us is in the old frame: gone at once, not drawn a second and a half
 		// in the wrong place.
-		switched_at = clock - 10.0;
+		for (const uint64_t id : stale) {
+			if (id != local_entity && !kept.has(id)) {
+				tracked.erase(id);
+			}
+		}
+		stale.clear();
+		for (const uint64_t id : kept) {
+			stale.insert(id);
+		}
 		emit_signal(SNAME("carried"), *p_carry);
 	}
 	emit_signal(SNAME("switched"), int(p_server_id));
@@ -272,12 +320,14 @@ void PlanetNetClient::_read_space(Reader &r_reader) {
 	down.y = r_reader.f64();
 	down.z = r_reader.f64();
 	const double gravity = r_reader.f64();
+	const bool water = r_reader.u8() != 0;
 	if (!r_reader.ok()) {
 		return;
 	}
 	walker.use_terrain = terrain;
 	walker.uniform_down = down;
 	walker.gravity = gravity;
+	walker.water.on = water;
 	if (s != space) {
 		space = s;
 		emit_signal(SNAME("space_changed"), int64_t(s));
@@ -319,6 +369,7 @@ void PlanetNetClient::set_ability_input(int p_abilities, const Vector3 &p_aim) {
 	// As the server receives them: the slots a byte, the aim three float32s.
 	input.abilities = uint8_t(p_abilities & 63);
 	input.aim = Vector3(float(p_aim.x), float(p_aim.y), float(p_aim.z));
+	aim_placed = false;
 }
 
 void PlanetNetClient::set_look(int64_t p_look) {
@@ -418,7 +469,6 @@ void PlanetNetClient::poll(double p_delta) {
 		_send_ping();
 	}
 	if (welcomed && clock_valid) {
-		_gather_bodies();
 		_advance_prediction(p_delta);
 		_send_input();
 	}
@@ -428,8 +478,7 @@ void PlanetNetClient::poll(double p_delta) {
 // newest state has it. Not where the server will have it at the predicted tick, which nobody here
 // knows: touching another body, a prediction can be corrected.
 void PlanetNetClient::_gather_bodies() {
-	walker.body_feet.clear();
-	walker.body_radii.clear();
+	walker.clear_bodies();
 	if (solid_types.is_empty()) {
 		return;
 	}
@@ -439,16 +488,551 @@ void PlanetNetClient::_gather_bodies() {
 		}
 		const EntityState &st = E.value.samples[E.value.samples.size() - 1].state;
 		const double *r = solid_types.getptr(int(st.type));
-		if (r != nullptr && !(st.pose & POSE_NOCLIP) && st.position.distance_squared_to(predicted.position) < 100.0) {
-			walker.body_feet.push_back(st.position);
-			walker.body_radii.push_back(*r);
+		if (r == nullptr || (st.pose & POSE_NOCLIP)) {
+			continue;
+		}
+		if (st.frame != 0) {
+			// Aboard: where on it, which is the same whenever it is asked.
+			const Walker::Deck *d = walker.deck_of(st.frame);
+			if (d != nullptr && (st.frame == predicted.deck || d->xf.xform(st.position).distance_squared_to(predicted.position) < 100.0)) {
+				walker.add_body(Vector3(), *r, st.frame, st.position);
+			}
+		} else if (st.position.distance_squared_to(predicted.position) < 100.0) {
+			walker.add_body(st.position, *r);
 		}
 	}
+}
+
+void PlanetNetClient::_push_deck(uint64_t p_id, const FloatShape &p_shape, const Vector3 &p_position, const Quaternion &p_rotation, const Vector3 &p_velocity, const Vector3 &p_turning, bool p_taken, LocalVector<Walker::Deck> &r_decks) const {
+	Walker::Deck d;
+	d.id = p_id;
+	d.xf = p_shape.deck_xf(p_position, p_rotation);
+	d.velocity = p_velocity;
+	d.half_x = p_shape.half_x;
+	d.half_z = p_shape.half_z;
+	d.helm = p_shape.ship ? p_shape.helm : Vector3(0.0, 0.0, p_shape.half_z - 0.45);
+	d.space = p_shape.space;
+	d.mask = p_shape.mask;
+	d.bounds = p_shape.bounds;
+	d.taken = p_taken;
+	Walker::deck_was(d, p_turning, 1.0 / TICK_HZ);
+	r_decks.push_back(d);
+}
+
+// The decks near the player at a predicted tick, and who stands about: a vessel the server sends exactly where it is
+// predicted, the server's own place for it at that tick; any other where its newest state has it, carried on to the
+// tick by its velocity.
+void PlanetNetClient::_gather_decks(uint32_t p_tick) {
+	walker.decks.clear();
+	for (const KeyValue<int, FloatShape> &F : float_types) {
+		if (!F.value.deck) {
+			continue;
+		}
+		const double near = F.value.ship ? F.value.reach + 12.0 : 12.0;
+		for (const KeyValue<uint64_t, VesselTrack> &V : vessels) {
+			const Vessel *v = V.value.at(p_tick);
+			if (v == nullptr || int(v->type) != F.key || (V.key != predicted.deck && v->position.distance_squared_to(predicted.position) > near * near)) {
+				continue;
+			}
+			_push_deck(V.key, F.value, v->position, v->rotation, v->velocity, ShipBody::turning(*v, F.value, walker.up_at(v->position)), v->held(p_tick) && v->helmsman != local_entity, walker.decks);
+			const Vessel *before = V.value.at(p_tick - 1);
+			if (before != nullptr) {
+				walker.decks[walker.decks.size() - 1].was = F.value.deck_xf(before->position, before->rotation);
+			}
+		}
+		for (const KeyValue<uint64_t, Tracked> &E : tracked) {
+			if (E.value.samples.is_empty() || vessels.has(E.key)) {
+				continue;
+			}
+			const Sample &s = E.value.samples[E.value.samples.size() - 1];
+			if (int(s.state.type) != F.key || (E.key != predicted.deck && s.state.position.distance_squared_to(predicted.position) > near * near)) {
+				continue;
+			}
+			const double on = CLAMP((double(p_tick) - double(s.tick)) / TICK_HZ, 0.0, 0.5);
+			_push_deck(E.key, F.value, s.state.position + s.state.velocity * on, s.state.rotation, s.state.velocity, Vector3(),
+					(s.state.pose & 1) && !(predicted.flags & FLAG_HELM), walker.decks);
+		}
+	}
+	_gather_bodies();
+}
+
+void PlanetNetClient::_gather_drawn_decks(LocalVector<Walker::Deck> &r_decks) const {
+	for (const KeyValue<uint64_t, VesselTrack> &V : vessels) {
+		Vessel v;
+		const FloatShape *shape = V.value.ticks.is_empty() ? nullptr : float_types.getptr(int(V.value.ticks[0].type));
+		if (shape != nullptr && shape->ship && _drawn_vessel(V.key, v)) {
+			_push_deck(V.key, *shape, v.position, v.rotation, v.velocity, ShipBody::turning(v, *shape, walker.up_at(v.position)), false, r_decks);
+		}
+	}
+	for (const KeyValue<uint64_t, Tracked> &E : tracked) {
+		if (E.value.samples.is_empty() || vessels.has(E.key)) {
+			continue;
+		}
+		const FloatShape *shape = float_types.getptr(int(E.value.samples[0].state.type));
+		EntityState s;
+		if (shape != nullptr && shape->ship && _sample(E.key, s)) {
+			_push_deck(E.key, *shape, s.position, s.rotation, s.velocity, Vector3(), false, r_decks);
+		}
+	}
+}
+
+// Every vessel a tick on, to `p_tick`: the server's step, on the server's state.
+void PlanetNetClient::_step_vessels(uint32_t p_tick) {
+	if (vessels.is_empty()) {
+		return;
+	}
+	LocalVector<Vessel> all;
+	for (KeyValue<uint64_t, VesselTrack> &V : vessels) {
+		const Vessel *v = V.value.at(p_tick - 1);
+		if (v == nullptr) {
+			continue;
+		}
+		Vessel on = *v;
+		if (on.helmsman != 0 && on.helmsman != local_entity && on.held(p_tick - 1)) {
+			// Somebody else steers: as they last did, for as long as nothing else is known.
+			on.stick_until = MAX(on.stick_until, p_tick);
+		}
+		all.push_back(on);
+	}
+	const uint32_t water_tick = walker.water.tick;
+	walker.water.tick = p_tick;
+	step_vessels(all, float_types, walker, p_tick, 1.0 / TICK_HZ);
+	walker.water.tick = water_tick;
+	for (Vessel &v : all) {
+		VesselTrack &t = vessels[v.id];
+		if (v.helmsman != 0 && v.helmsman != local_entity) {
+			v.stick_until = p_tick + STICK_TICKS; // still at it, as the server will say if so
+		}
+		t.ticks.resize(p_tick - t.first);
+		t.ticks.push_back(v);
+		while (t.ticks.size() > uint32_t(PREDICTION_FRAMES)) {
+			t.ticks.remove_at(0);
+			++t.first;
+		}
+	}
+}
+
+// The player at a helm after a tick: what the vessel's next goes by, as the server takes it (_take_stick).
+void PlanetNetClient::_steer(uint32_t p_tick, const WalkerState &p_state, const WalkerInput &p_input) {
+	if (p_state.deck == 0 || !(p_state.flags & FLAG_HELM)) {
+		return;
+	}
+	VesselTrack *t = vessels.getptr(p_state.deck);
+	Vessel *v = t != nullptr ? t->at(p_tick) : nullptr;
+	if (v != nullptr) {
+		v->helmsman = local_entity;
+		v->stick = helm_stick(p_input);
+		v->twist = helm_turn(p_input);
+		v->keys = helm_keys(p_input);
+		v->stick_until = p_tick + STICK_TICKS;
+	}
+}
+
+bool PlanetNetClient::_vessel_between(const VesselTrack &p_track, double p_moment, Vessel &r_vessel) const {
+	if (p_track.ticks.is_empty()) {
+		return false;
+	}
+	const double last = double(p_track.first + p_track.ticks.size() - 1);
+	const double m = CLAMP(p_moment, double(p_track.first), last);
+	const uint32_t i = uint32_t(Math::floor(m)) - p_track.first;
+	r_vessel = p_track.ticks[i];
+	if (i + 1 < p_track.ticks.size()) {
+		const Vessel &b = p_track.ticks[i + 1];
+		const double f = m - Math::floor(m);
+		r_vessel.position = r_vessel.position.lerp(b.position, f);
+		r_vessel.rotation = r_vessel.rotation.slerp(b.rotation, f);
+		r_vessel.velocity = r_vessel.velocity.lerp(b.velocity, f);
+		r_vessel.knock = MAX(r_vessel.knock, b.knock);
+	}
+	return true;
+}
+
+bool PlanetNetClient::_drawn_vessel(uint64_t p_id, Vessel &r_vessel) const {
+	const VesselTrack *t = vessels.getptr(p_id);
+	if (t == nullptr || !_vessel_between(*t, predicting ? _display_moment() : double(t->first), r_vessel)) {
+		return false;
+	}
+	r_vessel.position += t->off;
+	r_vessel.rotation = (t->off_turn * r_vessel.rotation).normalized();
+	return true;
+}
+
+// The server's word on the vessels near, as they were at `p_tick`. Where it is what was predicted, nothing is to be
+// done. Otherwise it is put in, and stepped on again to the present.
+void PlanetNetClient::_on_vessels(uint32_t p_tick, const LocalVector<Vessel> &p_words) {
+	if (p_tick <= vessels_tick) {
+		return; // an old one, come late
+	}
+	vessels_tick = p_tick;
+	bool differs = false;
+	HashSet<uint64_t> named;
+	for (const Vessel &w : p_words) {
+		named.insert(w.id);
+		VesselTrack *t = vessels.getptr(w.id);
+		const Vessel *mine = t != nullptr ? t->at(p_tick) : nullptr;
+		++vessel_words;
+		if (mine != nullptr && mine->same(w)) {
+			++vessel_exact;
+			continue;
+		}
+		if (mine != nullptr) {
+			vessel_worst = MAX(vessel_worst, double(mine->position.distance_to(w.position)));
+		}
+		differs = true;
+	}
+	LocalVector<uint64_t> gone;
+	for (const KeyValue<uint64_t, VesselTrack> &V : vessels) {
+		if (!named.has(V.key)) {
+			gone.push_back(V.key);
+		}
+	}
+	for (const uint64_t id : gone) {
+		vessels.erase(id);
+	}
+	if (!differs) {
+		return;
+	}
+	const double moment = _display_moment();
+	HashMap<uint64_t, Vessel> drawn;
+	for (const Vessel &w : p_words) {
+		Vessel was;
+		if (_drawn_vessel(w.id, was)) {
+			drawn[w.id] = was;
+		}
+	}
+	for (const Vessel &w : p_words) {
+		VesselTrack *t = vessels.getptr(w.id);
+		if (t == nullptr) {
+			t = &vessels.insert(w.id, VesselTrack())->value;
+		}
+		if (t->ticks.is_empty() || p_tick < t->first || p_tick > t->first + t->ticks.size()) {
+			t->ticks.clear();
+			t->first = p_tick;
+		}
+		t->ticks.resize(p_tick - t->first);
+		t->ticks.push_back(w);
+	}
+	if (predicting) {
+		for (uint32_t k = p_tick + 1; k <= predicted_tick && k - p_tick < uint32_t(PREDICTION_FRAMES); ++k) {
+			// What the player held at its helm on the tick before, if it was there.
+			if (k - 1 > p_tick) {
+				for (int i = int(frames.size()) - 1; i >= 0; --i) {
+					if (frames[i].tick == k - 1) {
+						_steer(k - 1, frames[i].state, _input_of(frames[i]));
+						break;
+					}
+				}
+			}
+			_step_vessels(k);
+		}
+		if (!frames.is_empty() && frames[frames.size() - 1].tick == predicted_tick) {
+			_steer(predicted_tick, frames[frames.size() - 1].state, _input_of(frames[frames.size() - 1]));
+		}
+		// Those aboard go with it: where they are in the world is its business.
+		for (Frame &f : frames) {
+			const VesselTrack *t = f.state.deck != 0 ? vessels.getptr(f.state.deck) : nullptr;
+			const Vessel *v = t != nullptr ? t->at(f.tick) : nullptr;
+			const FloatShape *shape = v != nullptr ? float_types.getptr(int(v->type)) : nullptr;
+			if (shape != nullptr) {
+				f.state.position = shape->deck_xf(v->position, v->rotation).xform(f.state.berth);
+			}
+		}
+		if (predicted.deck != 0 && !frames.is_empty() && frames[frames.size() - 1].tick == predicted_tick) {
+			predicted.position = frames[frames.size() - 1].state.position;
+		}
+	}
+	for (const Vessel &w : p_words) {
+		VesselTrack &t = vessels[w.id];
+		const Vessel *was = drawn.getptr(w.id);
+		Vessel now;
+		if (was == nullptr || !_vessel_between(t, moment, now) || was->position.distance_to(now.position) > VESSEL_SNAP) {
+			t.off = Vector3();
+			t.off_turn = Quaternion();
+			continue;
+		}
+		t.off = was->position - now.position;
+		t.off_turn = (was->rotation * now.rotation.inverse()).normalized();
+	}
+}
+
+Dictionary PlanetNetClient::get_vessel(int64_t p_id) const {
+	Dictionary d;
+	Vessel v;
+	if (!_drawn_vessel(uint64_t(p_id), v)) {
+		return d;
+	}
+	const bool held = v.held(uint32_t(MAX(_display_moment(), 0.0)));
+	d["helmsman"] = held ? int64_t(v.helmsman) : int64_t(0);
+	d["stick"] = held ? v.stick : Vector3();
+	d["turn"] = held ? v.twist : Vector3();
+	d["velocity"] = v.velocity;
+	const FloatShape *shape = float_types.getptr(int(v.type));
+	d["spin"] = shape != nullptr && shape->ship ? double(v.whirl.y) : v.spin;
+	d["whirl"] = v.whirl;
+	d["throttle"] = v.throttle;
+	d["locked"] = v.locked != 0;
+	d["kept_turn"] = v.kept_twist;
+	d["knock"] = v.knock;
+	d["up"] = Basis(v.rotation).get_column(1);
+	return d;
+}
+
+Dictionary PlanetNetClient::get_vessel_at(int64_t p_id, int p_tick) const {
+	Dictionary d;
+	const VesselTrack *t = vessels.getptr(uint64_t(p_id));
+	const Vessel *v = t != nullptr && p_tick >= 0 ? t->at(uint32_t(p_tick)) : nullptr;
+	if (v != nullptr) {
+		d["position"] = v->position;
+		d["rotation"] = v->rotation;
+		d["velocity"] = v->velocity;
+	}
+	return d;
+}
+
+int64_t PlanetNetClient::get_entity_deck(int64_t p_id) const {
+	const Tracked *t = tracked.getptr(uint64_t(p_id));
+	return t != nullptr && !t->samples.is_empty() ? int64_t(t->samples[t->samples.size() - 1].state.frame) : 0;
+}
+
+Vector3 PlanetNetClient::get_entity_berth(int64_t p_id) const {
+	EntityState e;
+	Transform3D xf;
+	if (_sample(uint64_t(p_id), e) && e.frame != 0 && _drawn_deck(e.frame, xf)) {
+		return xf.xform_inv(e.position);
+	}
+	return Vector3();
+}
+
+bool PlanetNetClient::_drawn_ship(uint64_t p_id, Transform3D &r_xf) const {
+	if (p_id == 0) {
+		return false;
+	}
+	const VesselTrack *t = vessels.getptr(p_id);
+	const Tracked *e = tracked.getptr(p_id);
+	const int type = t != nullptr && !t->ticks.is_empty() ? int(t->ticks[0].type) : (e != nullptr && !e->samples.is_empty() ? int(e->samples[0].state.type) : -1);
+	const FloatShape *shape = float_types.getptr(type);
+	return shape != nullptr && shape->ship && _drawn_deck(p_id, r_xf);
+}
+
+Vector3 PlanetNetClient::_drawn_point(const Vector3 &p_point, uint32_t p_tick) const {
+	for (const KeyValue<uint64_t, VesselTrack> &V : vessels) {
+		const Vessel *v = V.value.at(p_tick);
+		const FloatShape *shape = v != nullptr ? float_types.getptr(int(v->type)) : nullptr;
+		if (shape == nullptr || !shape->ship) {
+			continue;
+		}
+		const Vector3 at = shape->deck_xf(v->position, v->rotation).xform_inv(p_point);
+		Transform3D drawn;
+		if (shape->bounds.grow(1.0).has_point(at) && _drawn_deck(V.key, drawn)) {
+			return drawn.xform(at);
+		}
+	}
+	return p_point;
+}
+
+Vector3 PlanetNetClient::get_predicted_up() const {
+	Transform3D ship;
+	return _drawn_ship(predicted.deck, ship) ? ship.basis.get_column(1) : walker.up_at(predicted.position);
+}
+
+Vector3 PlanetNetClient::get_entity_up(int64_t p_id) const {
+	EntityState e;
+	if (!_sample(uint64_t(p_id), e)) {
+		return get_predicted_up();
+	}
+	Transform3D ship;
+	return _drawn_ship(e.frame, ship) ? ship.basis.get_column(1) : walker.up_at(e.position);
+}
+
+void PlanetNetClient::set_aim_point(const Vector3 &p_point) {
+	aim_placed = true;
+	aim_on = 0;
+	aim_place = p_point;
+	LocalVector<Walker::Deck> drawn;
+	_gather_drawn_decks(drawn);
+	for (uint32_t i = 0; i < drawn.size(); ++i) {
+		const Vector3 at = drawn[i].xf.xform_inv(p_point);
+		if (drawn[i].bounds.grow(Walker::ON_SHIP).has_point(at)) {
+			aim_on = drawn[i].id;
+			aim_place = at;
+			return;
+		}
+	}
+}
+
+// The input's aim for the tick about to be stepped: from where the walker is then to where the point is then.
+void PlanetNetClient::_place_aim() {
+	if (!aim_placed) {
+		return;
+	}
+	auto deck_then = [this](uint64_t p_id, Transform3D &r_xf) {
+		const Walker::Deck *d = walker.deck_of(p_id);
+		if (d != nullptr) {
+			r_xf = d->xf;
+			return true;
+		}
+		const VesselTrack *t = vessels.getptr(p_id);
+		const Vessel *v = t != nullptr ? t->at(predicted_tick) : nullptr;
+		if (v == nullptr) {
+			return _drawn_deck(p_id, r_xf);
+		}
+		r_xf = float_types[int(v->type)].deck_xf(v->position, v->rotation);
+		return true;
+	};
+	Transform3D xf;
+	const Vector3 at = aim_on != 0 && deck_then(aim_on, xf) ? xf.xform(aim_place) : aim_place;
+	const Vector3 feet = predicted.deck != 0 && deck_then(predicted.deck, xf) ? xf.xform(predicted.berth) : predicted.position;
+	const Vector3 off = at - feet;
+	input.aim = Vector3(float(off.x), float(off.y), float(off.z));
+}
+
+double PlanetNetClient::_sea_gone(const Vector3 &p_point, double p_seconds) const {
+	if (sea_drawn < 0.0 || !walker.water.on) {
+		return 0.0;
+	}
+	const double rough = get_predicted_sea();
+	const Walker::Wet drawn = walker.wet_at(p_point, rough, sea_drawn);
+	if (!drawn.on) {
+		return 0.0;
+	}
+	return CLAMP(drawn.surface - walker.wet_at(p_point, rough, p_seconds).surface, -3.0, 3.0);
+}
+
+double PlanetNetClient::_float_shift(const FloatShape &p_shape, const EntityState &p_state, double p_seconds) const {
+	if (sea_drawn < 0.0 || !walker.water.on || walker.field.is_null()) {
+		return 0.0;
+	}
+	Vector3 pts[5];
+	const int n = p_shape.points(pts);
+	const Basis b(p_state.rotation);
+	double sum = 0.0;
+	for (int i = 0; i < n; ++i) {
+		const Vector3 p = p_state.position + b.xform(pts[i]);
+		// Aground there, it does not go with the water.
+		const Walker::Wet drawn = walker.wet_at(p, get_predicted_sea(), sea_drawn);
+		if (drawn.on && drawn.column > p_shape.draft) {
+			sum += _sea_gone(p, p_seconds);
+		}
+	}
+	return sum / double(n);
+}
+
+// The deck a body drawn aboard one stands on: the nearest there is (POSE_ABOARD does not say which).
+bool PlanetNetClient::_deck_under(const EntityState &p_who, EntityState &r_deck) const {
+	if (p_who.frame != 0) {
+		return _sample(p_who.frame, r_deck);
+	}
+	double best = 36.0;
+	bool found = false;
+	for (const KeyValue<uint64_t, Tracked> &E : tracked) {
+		if (E.value.samples.is_empty()) {
+			continue;
+		}
+		const FloatShape *shape = float_types.getptr(int(E.value.samples[E.value.samples.size() - 1].state.type));
+		if (shape == nullptr || !shape->deck) {
+			continue;
+		}
+		EntityState s;
+		if (_sample(E.key, s) && s.position.distance_squared_to(p_who.position) < best) {
+			best = s.position.distance_squared_to(p_who.position);
+			r_deck = s;
+			found = true;
+		}
+	}
+	return found;
+}
+
+// How far up what is drawn of an entity goes for the sea to be under it as it is drawn: its state is from a moment
+// ago (get_render_time), and the water is drawn now.
+double PlanetNetClient::_shift_of(uint64_t p_id, const EntityState &p_state) const {
+	if (sea_drawn < 0.0 || !walker.water.on) {
+		return 0.0;
+	}
+	if (p_state.frame != 0) {
+		return 0.0; // aboard what is drawn with the sea already (_sample)
+	}
+	const Tracked *t = tracked.getptr(p_id);
+	// A vessel predicted is drawn at the player's own moment, the rest at theirs.
+	const double moment = predicting && vessels.has(p_id) ? _display_moment() : get_render_time();
+	if (t != nullptr && t->shift_for == moment) {
+		return t->shift;
+	}
+	double shift = 0.0;
+	const double then = walker.water.seconds_at(moment);
+	const FloatShape *shape = float_types.getptr(int(p_state.type));
+	if (shape != nullptr) {
+		shift = shape->ship ? 0.0 : _float_shift(*shape, p_state, then);
+	} else if (p_state.pose & POSE_ABOARD) {
+		EntityState deck;
+		if (_deck_under(p_state, deck)) {
+			shift = _shift_of(deck.id, deck);
+		}
+	} else if ((p_state.pose & 7u) == MODE_SWIM) {
+		shift = _sea_gone(p_state.position, then);
+	} else if ((p_state.pose & 7u) == MODE_DIVE) {
+		// Less, the deeper it is.
+		const double deep = walker.wet_at(p_state.position, get_predicted_sea(), then).over - walker.float_depth;
+		shift = _sea_gone(p_state.position, then) * CLAMP(1.0 - deep / 2.5, 0.0, 1.0);
+	}
+	if (t != nullptr) {
+		t->shift_for = moment;
+		t->shift = shift;
+	}
+	return shift;
+}
+
+// A deck where it is drawn this frame.
+bool PlanetNetClient::_drawn_deck(uint64_t p_id, Transform3D &r_xf) const {
+	EntityState s;
+	if (vessels.has(p_id)) {
+		Vessel v;
+		if (!_drawn_vessel(p_id, v)) {
+			return false;
+		}
+		s.type = v.type;
+		s.position = v.position;
+		s.rotation = v.rotation;
+	} else if (!_sample(p_id, s)) {
+		return false;
+	}
+	const FloatShape *shape = float_types.getptr(int(s.type));
+	if (shape == nullptr) {
+		return false;
+	}
+	if (shape->ship) {
+		r_xf = shape->deck_xf(s.position, s.rotation);
+		return true;
+	}
+	r_xf = shape->deck_xf(s.position + walker.up_at(s.position) * _shift_of(p_id, s), s.rotation);
+	return true;
+}
+
+// A predicted state where it is drawn: aboard, on the deck as that is drawn; in the water, with the sea as that is.
+Vector3 PlanetNetClient::_drawn_at(const WalkerState &p_state, double p_tick) const {
+	Transform3D xf;
+	if (p_state.deck != 0 && _drawn_deck(p_state.deck, xf)) {
+		return xf.xform(p_state.berth);
+	}
+	if (p_state.mode == MODE_SWIM || p_state.mode == MODE_DIVE) {
+		const double then = walker.water.seconds_at(p_tick);
+		double share = 1.0;
+		if (p_state.mode == MODE_DIVE) {
+			const double deep = walker.wet_at(p_state.position, get_predicted_sea(), then).over - walker.float_depth;
+			share = CLAMP(1.0 - deep / 2.5, 0.0, 1.0);
+		}
+		return p_state.position + walker.up_at(p_state.position) * (_sea_gone(p_state.position, then) * share);
+	}
+	return p_state.position;
 }
 
 void PlanetNetClient::_advance_prediction(double p_delta) {
 	// Corrections are shown as an offset that fades, not as a jump.
 	smoothing *= Math::exp(-p_delta / 0.1);
+	const double eased = Math::exp(-p_delta / VESSEL_FADE);
+	for (KeyValue<uint64_t, VesselTrack> &V : vessels) {
+		V.value.off *= eased;
+		V.value.off_turn = Quaternion().slerp(V.value.off_turn, eased);
+	}
 	if (!predicting) {
 		return;
 	}
@@ -469,7 +1053,12 @@ void PlanetNetClient::_advance_prediction(double p_delta) {
 	while (double(predicted_tick) + 1.0 <= target && steps < 8) {
 		++predicted_tick;
 		++steps;
+		walker.water.tick = predicted_tick;
+		_step_vessels(predicted_tick);
+		_gather_decks(predicted_tick);
+		_place_aim();
 		predicted = walker.step(predicted, input, 1.0 / TICK_HZ);
+		_steer(predicted_tick, predicted, input);
 		Frame f;
 		f.tick = predicted_tick;
 		f.input = input;
@@ -512,9 +1101,10 @@ Vector3 PlanetNetClient::get_predicted_display_position() const {
 	const Frame *after = nullptr;
 	double t = 0.0;
 	if (!_display_pair(before, after, t)) {
-		return predicted.position + smoothing;
+		return _drawn_at(predicted, double(predicted_tick)) + smoothing;
 	}
-	return before->state.position.lerp(after->state.position, t) + smoothing;
+	const double moment = double(before->tick) + t;
+	return _drawn_at(before->state, moment).lerp(_drawn_at(after->state, moment), t) + smoothing;
 }
 
 Quaternion PlanetNetClient::get_predicted_display_rotation() const {
@@ -553,6 +1143,7 @@ void PlanetNetClient::_confirm(uint32_t p_tick, const WalkerState &p_state) {
 		// The server is past our prediction, or it fell out of the history: start again from its word.
 		if (p_tick >= predicted_tick || frames.is_empty() || p_tick < frames[0].tick) {
 			++prediction_resets;
+			clock_behind = clock_behind || p_tick > predicted_tick;
 			smoothing = predicted.position.distance_to(p_position) > SNAP_DISTANCE ? Vector3() : smoothing + predicted.position - p_position;
 			predicted_tick = p_tick;
 			predicted = p_state;
@@ -561,8 +1152,9 @@ void PlanetNetClient::_confirm(uint32_t p_tick, const WalkerState &p_state) {
 		return;
 	}
 	++prediction_compared;
-	const Vector3 mine = frames[at].state.position;
-	if (mine.distance_to(p_position) > SNAP_DISTANCE) {
+	const bool shipmate = p_state.deck != 0 && frames[at].state.deck == p_state.deck;
+	const double out = shipmate ? frames[at].state.berth.distance_to(p_state.berth) : frames[at].state.position.distance_to(p_position);
+	if (out > SNAP_DISTANCE) {
 		// Not a misprediction but a jump the server made: start again from its word, unsmoothed.
 		++prediction_resets;
 		predicted_tick = p_tick;
@@ -578,17 +1170,28 @@ void PlanetNetClient::_confirm(uint32_t p_tick, const WalkerState &p_state) {
 	// Mispredicted, almost always because the server did not have our input for some tick in time.
 	// Take its state and replay everything we have predicted since.
 	++prediction_corrections;
-	prediction_worst = MAX(prediction_worst, double(mine.distance_to(p_position)));
-	const Vector3 before = predicted.position;
+	prediction_worst = MAX(prediction_worst, out);
+	const WalkerState before = predicted;
 	WalkerState s = p_state;
 	s.rotation = frames[at].state.rotation;
 	frames[at].state = s;
 	for (uint32_t i = uint32_t(at) + 1; i < frames.size(); ++i) {
+		walker.water.tick = frames[i].tick;
+		_gather_decks(frames[i].tick);
 		s = walker.step(s, _input_of(frames[i]), 1.0 / TICK_HZ);
 		frames[i].state = s;
 	}
 	predicted = s;
-	smoothing += before - predicted.position;
+	smoothing += _step_apart(before, predicted);
+}
+
+// What a correction moved the player by: aboard the same, on it.
+Vector3 PlanetNetClient::_step_apart(const WalkerState &p_before, const WalkerState &p_after) const {
+	Transform3D xf;
+	if (p_before.deck != 0 && p_before.deck == p_after.deck && _drawn_deck(p_after.deck, xf)) {
+		return xf.basis.xform(p_before.berth - p_after.berth);
+	}
+	return p_before.position - p_after.position;
 }
 
 Vector3 PlanetNetClient::get_predicted_position_at(int p_tick) const {
@@ -625,6 +1228,9 @@ void PlanetNetClient::reset_prediction_stats() {
 	prediction_corrections = 0;
 	prediction_resets = 0;
 	prediction_worst = 0.0;
+	vessel_words = 0;
+	vessel_exact = 0;
+	vessel_worst = 0.0;
 }
 
 Dictionary PlanetNetClient::get_prediction_stats() const {
@@ -637,6 +1243,10 @@ Dictionary PlanetNetClient::get_prediction_stats() const {
 	d["resets"] = prediction_resets;
 	d["worst_correction_m"] = prediction_worst;
 	d["smoothing_m"] = smoothing.length();
+	// The vessels near: how many words of them came, how many were what was predicted, the furthest out.
+	d["vessel_words"] = vessel_words;
+	d["vessel_exact"] = vessel_exact;
+	d["vessel_worst_m"] = vessel_worst;
 	return d;
 }
 
@@ -660,6 +1270,21 @@ void PlanetNetClient::_on_pong(double p_sent_clock, double p_server_ticks) {
 	ClockSample s;
 	s.rtt = rtt;
 	s.offset = (p_server_ticks + 0.5 * rtt * TICK_HZ) - clock * TICK_HZ;
+	// A sample is out by half its round trip at most. Two that cannot both be so were read by different clocks: this
+	// one lost time between them -- the game stood still, and only so many physics steps are caught up after. The old
+	// ones are then of no use, and the clock goes straight to the new. Kept until sixteen more had pushed them out, they
+	// held it behind the server's for four seconds after every hitch: nothing predicted, no input sent, every button
+	// dead. Likewise when the server has said how it stood at a tick this had yet to predict (_confirm).
+	bool stale = clock_behind;
+	for (const ClockSample &old : clock_samples) {
+		stale = stale || Math::abs(old.offset - s.offset) > 0.5 * (old.rtt + s.rtt) * TICK_HZ + CLOCK_SLIP_TICKS;
+	}
+	if (stale) {
+		clock_samples.clear();
+		next_clock_sample = 0;
+		clock_valid = false;
+		clock_behind = false;
+	}
 	if (clock_samples.size() < CLOCK_SAMPLES) {
 		clock_samples.push_back(s);
 	} else {
@@ -843,8 +1468,8 @@ void PlanetNetClient::_handle(const LocalVector<uint8_t> &p_data) {
 			end.x = r.f64();
 			end.y = r.f64();
 			end.z = r.f64();
-			landed["end"] = end;
 			landed["target"] = int64_t(r.u64());
+			landed["end"] = _drawn_point(end, r.u32());
 			if (r.ok()) {
 				emit_signal(SNAME("shot_landed"), landed);
 			}
@@ -865,6 +1490,17 @@ void PlanetNetClient::_handle(const LocalVector<uint8_t> &p_data) {
 			end.z = r.f64();
 			cast["end"] = end;
 			cast["speed"] = double(r.f32());
+			Vector3 way;
+			way.x = r.f32();
+			way.y = r.f32();
+			way.z = r.f32();
+			cast["way"] = way;
+			// On a ship, where on it: it has gone on since, and is drawn where it is by now.
+			// A shot is judged a moment after it is begun, and is told of as it was then.
+			const Move &move = moves().get(int(cast["move"]));
+			const uint32_t judged = uint32_t(int(cast["tick"])) + (move.shape == SHAPE_SHOT ? uint32_t(move.hit_from) : 0u);
+			cast["aim"] = _drawn_point(aim, judged);
+			cast["end"] = _drawn_point(end, judged);
 			if (r.ok()) {
 				emit_signal(SNAME("cast"), cast);
 			}
@@ -920,8 +1556,9 @@ void PlanetNetClient::_on_snapshot(Reader &r_reader) {
 	const uint32_t seq = r_reader.u32();
 	const uint32_t tick = r_reader.u32();
 	const uint32_t applied = r_reader.u32();
+	WalkerState state;
+	bool ours = false;
 	if (applied != 0) {
-		WalkerState state;
 		state.position.x = r_reader.f64();
 		state.position.y = r_reader.f64();
 		state.position.z = r_reader.f64();
@@ -930,16 +1567,27 @@ void PlanetNetClient::_on_snapshot(Reader &r_reader) {
 		state.velocity.z = r_reader.f64();
 		read_walk(r_reader, state);
 		const uint8_t teleports = r_reader.u8();
-		if (r_reader.ok() && teleports == teleports_requested) {
-			if (teleport_restart) {
-				// The first word from after our teleport: predict afresh from it, a cut like the jump itself --
-				// what is between our place and the server's is not smoothed in (a teleport has no motion to hide).
-				teleport_restart = false;
-				smoothing = Vector3();
-				predicting = false;
-			}
-			_confirm(applied, state);
+		ours = r_reader.ok() && teleports == teleports_requested;
+	}
+	LocalVector<Vessel> words;
+	const uint8_t sent = r_reader.u8();
+	for (uint8_t i = 0; i < sent && r_reader.ok(); ++i) {
+		words.push_back(read_vessel(r_reader));
+	}
+	if (!r_reader.ok()) {
+		return;
+	}
+	// The vessels first: the player's own state may be aboard one of them.
+	_on_vessels(tick, words);
+	if (ours) {
+		if (teleport_restart) {
+			// The first word from after our teleport: predict afresh from it, a cut like the jump itself --
+			// what is between our place and the server's is not smoothed in (a teleport has no motion to hide).
+			teleport_restart = false;
+			smoothing = Vector3();
+			predicting = false;
 		}
+		_confirm(applied, state);
 	}
 	const uint16_t n = r_reader.u16();
 	if (!r_reader.ok()) {
@@ -1025,19 +1673,48 @@ void PlanetNetClient::_on_snapshot(Reader &r_reader) {
 	}
 }
 
+// An entity as it is drawn: between its states at the render time -- or, for a vessel predicted here, where its
+// prediction is drawn. In the world always: somebody aboard is at their place on the vessel as that is drawn, whatever
+// it has done since their state was sent; `frame` says which it is.
 bool PlanetNetClient::_sample(uint64_t p_id, EntityState &r_state) const {
 	const Tracked *t = tracked.getptr(p_id);
 	if (t == nullptr || t->samples.is_empty()) {
 		return false;
 	}
-	const double time = get_render_time();
 	const LocalVector<Sample> &s = t->samples;
+	Vessel v;
+	if (_drawn_vessel(p_id, v)) {
+		r_state = s[s.size() - 1].state;
+		r_state.position = v.position;
+		r_state.rotation = v.rotation;
+		r_state.velocity = v.velocity;
+		r_state.pose = (r_state.pose & ~1u) | (v.held(uint32_t(MAX(_display_moment(), 0.0))) ? 1u : 0u);
+		return true;
+	}
+	const double time = get_render_time();
+	const auto in_world = [this](EntityState &r_s) {
+		Transform3D xf;
+		if (r_s.frame != 0 && _drawn_deck(r_s.frame, xf)) {
+			r_s.position = xf.xform(r_s.position);
+			r_s.velocity = xf.basis.xform(r_s.velocity);
+			r_s.rotation = xf.basis.get_rotation_quaternion() * r_s.rotation;
+		}
+	};
 	for (int i = int(s.size()) - 2; i >= 0; --i) {
 		if (double(s[i].tick) <= time && time <= double(s[i + 1].tick)) {
 			const double f = (time - double(s[i].tick)) / double(s[i + 1].tick - s[i].tick);
+			EntityState a = s[i].state;
 			r_state = s[i + 1].state;
-			r_state.position = s[i].state.position.lerp(s[i + 1].state.position, f);
-			r_state.rotation = s[i].state.rotation.slerp(s[i + 1].state.rotation, f);
+			const bool crossed = a.frame != r_state.frame; // got on or off between the two
+			if (crossed) {
+				in_world(a);
+				in_world(r_state);
+			}
+			r_state.position = a.position.lerp(r_state.position, f);
+			r_state.rotation = a.rotation.slerp(r_state.rotation, f);
+			if (!crossed) {
+				in_world(r_state);
+			}
 			return true;
 		}
 	}
@@ -1047,11 +1724,13 @@ bool PlanetNetClient::_sample(uint64_t p_id, EntityState &r_state) const {
 	// where dead reckoning errs far less than stopping (measured: 0.65 m worst at a quarter second).
 	if (time < double(s[0].tick)) {
 		r_state = s[0].state;
+		in_world(r_state);
 		return true;
 	}
 	r_state = s[s.size() - 1].state;
 	const double ahead = CLAMP((time - double(s[s.size() - 1].tick)) / TICK_HZ, 0.0, 0.5);
 	r_state.position += r_state.velocity * ahead;
+	in_world(r_state);
 	return true;
 }
 
@@ -1075,7 +1754,10 @@ int PlanetNetClient::get_entity_update_tick(int64_t p_id) const {
 
 Vector3 PlanetNetClient::get_entity_position(int64_t p_id) const {
 	EntityState e;
-	return _sample(uint64_t(p_id), e) ? e.position : Vector3();
+	if (!_sample(uint64_t(p_id), e)) {
+		return Vector3();
+	}
+	return e.position + walker.up_at(e.position) * _shift_of(uint64_t(p_id), e);
 }
 
 Quaternion PlanetNetClient::get_entity_rotation(int64_t p_id) const {
@@ -1085,7 +1767,22 @@ Quaternion PlanetNetClient::get_entity_rotation(int64_t p_id) const {
 
 Vector3 PlanetNetClient::get_entity_velocity(int64_t p_id) const {
 	EntityState e;
-	return _sample(uint64_t(p_id), e) ? e.velocity : Vector3();
+	if (!_sample(uint64_t(p_id), e)) {
+		return Vector3();
+	}
+	if (e.frame != 0) {
+		return e.velocity; // over it already
+	}
+	if ((e.pose & POSE_ABOARD) && !float_types.has(int(e.type))) {
+		// Over what it stands on.
+		EntityState deck;
+		if (_deck_under(e, deck)) {
+			const Vector3 up = walker.up_at(e.position);
+			const Vector3 v = e.velocity - deck.velocity;
+			return v - up * v.dot(up);
+		}
+	}
+	return e.velocity;
 }
 
 int PlanetNetClient::get_entity_pose(int64_t p_id) const {
@@ -1182,8 +1879,12 @@ void PlanetNetClient::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("cast_ray", "from", "to"), &PlanetNetClient::cast_ray);
 	ClassDB::bind_method(D_METHOD("in_sight", "from", "to", "slack"), &PlanetNetClient::in_sight);
 	ClassDB::bind_method(D_METHOD("can_cast_at", "point"), &PlanetNetClient::can_cast_at);
-	ClassDB::bind_method(D_METHOD("set_bend", "ground_radius", "radius", "sea_radius", "fade_start", "fade_end"), &PlanetNetClient::set_bend);
+	ClassDB::bind_method(D_METHOD("set_bend", "ground_radius", "radius", "sea_radius", "fade_start", "fade_end", "relief_start", "relief_end"), &PlanetNetClient::set_bend, DEFVAL(0.0), DEFVAL(0.0));
 	ClassDB::bind_method(D_METHOD("shot_path", "from", "through", "range"), &PlanetNetClient::shot_path);
+	ClassDB::bind_method(D_METHOD("shot_line", "from", "way", "through", "range", "above"), &PlanetNetClient::shot_line);
+	ClassDB::bind_method(D_METHOD("pick", "eye", "dir", "range", "amount"), &PlanetNetClient::pick);
+	ClassDB::bind_method(D_METHOD("shot_way", "from", "through"), &PlanetNetClient::shot_way);
+	ClassDB::bind_method(D_METHOD("drawn_at", "eye", "point"), &PlanetNetClient::drawn_at);
 	ClassDB::bind_method(D_METHOD("drawn_path", "eye", "dir", "range", "amount"), &PlanetNetClient::drawn_path);
 	ClassDB::bind_method(D_METHOD("trace_path", "points"), &PlanetNetClient::trace_path);
 	ClassDB::bind_method(D_METHOD("get_predicted_muzzle"), &PlanetNetClient::get_predicted_muzzle);
@@ -1227,6 +1928,27 @@ void PlanetNetClient::_bind_methods() {
 	ADD_SIGNAL(MethodInfo("transfer_requested", PropertyInfo(Variant::STRING, "address"), PropertyInfo(Variant::INT, "port")));
 	ClassDB::bind_method(D_METHOD("prepare_switch", "address", "port"), &PlanetNetClient::prepare_switch);
 	ClassDB::bind_method(D_METHOD("set_use_terrain", "use"), &PlanetNetClient::set_use_terrain);
+	ClassDB::bind_method(D_METHOD("get_water"), &PlanetNetClient::get_water);
+	ClassDB::bind_method(D_METHOD("set_sky_shift", "offset", "from_tick", "before"), &PlanetNetClient::set_sky_shift);
+	ClassDB::bind_method(D_METHOD("set_sea_drawn", "seconds"), &PlanetNetClient::set_sea_drawn);
+	ClassDB::bind_method(D_METHOD("set_float_type", "type", "shape"), &PlanetNetClient::set_float_type);
+	ClassDB::bind_method(D_METHOD("get_predicted_sea"), &PlanetNetClient::get_predicted_sea);
+	ClassDB::bind_method(D_METHOD("water_over", "point"), &PlanetNetClient::water_over);
+	ClassDB::bind_method(D_METHOD("water_flow_at", "point"), &PlanetNetClient::water_flow_at);
+	ClassDB::bind_method(D_METHOD("water_drawn_over", "point"), &PlanetNetClient::water_drawn_over);
+	ClassDB::bind_method(D_METHOD("water_column", "point"), &PlanetNetClient::water_column);
+	ClassDB::bind_method(D_METHOD("get_predicted_deck"), &PlanetNetClient::get_predicted_deck);
+	ClassDB::bind_method(D_METHOD("is_vessel_predicted", "id"), &PlanetNetClient::is_vessel_predicted);
+	ClassDB::bind_method(D_METHOD("get_deck_transform", "id"), &PlanetNetClient::get_deck_transform);
+	ClassDB::bind_method(D_METHOD("get_vessel", "id"), &PlanetNetClient::get_vessel);
+	ClassDB::bind_method(D_METHOD("get_vessel_at", "id", "tick"), &PlanetNetClient::get_vessel_at);
+	ClassDB::bind_method(D_METHOD("get_entity_deck", "id"), &PlanetNetClient::get_entity_deck);
+	ClassDB::bind_method(D_METHOD("get_entity_berth", "id"), &PlanetNetClient::get_entity_berth);
+	ClassDB::bind_method(D_METHOD("set_aim_point", "point"), &PlanetNetClient::set_aim_point);
+	ClassDB::bind_method(D_METHOD("get_predicted_up"), &PlanetNetClient::get_predicted_up);
+	ClassDB::bind_method(D_METHOD("get_entity_up", "id"), &PlanetNetClient::get_entity_up);
+	ClassDB::bind_method(D_METHOD("get_predicted_berth"), &PlanetNetClient::get_predicted_berth);
+	ClassDB::bind_method(D_METHOD("is_predicted_helm"), &PlanetNetClient::is_predicted_helm);
 	ClassDB::bind_method(D_METHOD("get_use_terrain"), &PlanetNetClient::get_use_terrain);
 	ClassDB::bind_method(D_METHOD("set_uniform_down", "down"), &PlanetNetClient::set_uniform_down);
 	ClassDB::bind_method(D_METHOD("get_gravity"), &PlanetNetClient::get_gravity);

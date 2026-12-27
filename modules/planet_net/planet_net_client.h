@@ -46,6 +46,7 @@
 
 #include "planet_net_link.h"
 #include "planet_net_protocol.h"
+#include "planet_vessel.h"
 #include "planet_net_walker.h"
 
 #include "core/object/ref_counted.h"
@@ -63,6 +64,7 @@ public:
 	// Predicted ticks kept for reconciliation: must cover a round trip plus the lead.
 	static constexpr int PREDICTION_FRAMES = 128;
 	static constexpr int CLOCK_SAMPLES = 16;
+	static constexpr double CLOCK_SLIP_TICKS = 1.0; // past what their round trips allow, two samples disagree
 
 private:
 	struct Sample {
@@ -73,6 +75,8 @@ private:
 
 	struct Tracked {
 		LocalVector<Sample> samples; // oldest first
+		mutable double shift_for = -1.0; // the drawn moment `shift` was worked out for
+		mutable double shift = 0.0;
 	};
 
 	struct ClockSample {
@@ -144,6 +148,7 @@ private:
 	// the lowest-round-trip sample.
 	double server_time = 0.0;
 	bool clock_valid = false;
+	bool clock_behind = false; // the server is past the prediction: the next sample replaces the rest
 	LocalVector<ClockSample> clock_samples;
 	uint32_t next_clock_sample = 0;
 	double ping_timer = 0.0;
@@ -182,6 +187,58 @@ private:
 	void _send_look();
 	HashMap<int, double> solid_types;
 	void _gather_bodies();
+	// What floats (planet-demo docs/SWIMMING.md): its shapes, as the server has them; the decks near the player at a
+	// predicted tick, as far as this client knows; and how far the sea has gone, up or down, between the moment a
+	// thing in it was at `p_seconds` and the moment the sea is drawn at (`sea_drawn`, s; below 0, not said).
+	HashMap<int, PlanetNet::FloatShape> float_types;
+	double sea_drawn = -1.0;
+	void _gather_decks(uint32_t p_tick);
+	double _sea_gone(const Vector3 &p_point, double p_seconds) const;
+	double _shift_of(uint64_t p_id, const PlanetNet::EntityState &p_state) const;
+	double _float_shift(const PlanetNet::FloatShape &p_shape, const PlanetNet::EntityState &p_state, double p_seconds) const;
+	// The vessels near the player (planet-demo docs/SHIPS.md), predicted beside it: the server's exact state of each from
+	// the newest snapshot, stepped on to the predicted tick by the server's own step, each tick kept. What is drawn is
+	// between two of them, at the moment the player is drawn at, with what a correction moved it fading out.
+	struct VesselTrack {
+		uint32_t first = 0; // the tick of ticks[0]
+		LocalVector<PlanetNet::Vessel> ticks;
+		Vector3 off; // drawn this far from the prediction
+		Quaternion off_turn;
+		const PlanetNet::Vessel *at(uint32_t p_tick) const {
+			return p_tick >= first && p_tick - first < ticks.size() ? &ticks[p_tick - first] : nullptr;
+		}
+		PlanetNet::Vessel *at(uint32_t p_tick) {
+			return p_tick >= first && p_tick - first < ticks.size() ? &ticks[p_tick - first] : nullptr;
+		}
+	};
+	HashMap<uint64_t, VesselTrack> vessels;
+	uint32_t vessels_tick = 0; // the tick of the newest word of them
+	static constexpr double VESSEL_FADE = 0.18; // s a correction of one fades over
+	static constexpr double VESSEL_SNAP = 12.0; // m: further, it is not smoothed
+	uint64_t vessel_words = 0;
+	uint64_t vessel_exact = 0;
+	double vessel_worst = 0.0;
+	void _step_vessels(uint32_t p_tick);
+	void _steer(uint32_t p_tick, const PlanetNet::WalkerState &p_state, const PlanetNet::WalkerInput &p_input);
+	void _on_vessels(uint32_t p_tick, const LocalVector<PlanetNet::Vessel> &p_words);
+	double _display_moment() const { return display_target + frame_ahead_ticks - DISPLAY_LAG_TICKS; }
+	bool _vessel_between(const VesselTrack &p_track, double p_moment, PlanetNet::Vessel &r_vessel) const;
+	bool _drawn_vessel(uint64_t p_id, PlanetNet::Vessel &r_vessel) const;
+	Vector3 _step_apart(const PlanetNet::WalkerState &p_before, const PlanetNet::WalkerState &p_after) const;
+	// The decks as they are drawn, for a ray that asks what is on the screen (cast_ray).
+	void _gather_drawn_decks(LocalVector<PlanetNet::Walker::Deck> &r_decks) const;
+	void _push_deck(uint64_t p_id, const PlanetNet::FloatShape &p_shape, const Vector3 &p_position, const Quaternion &p_rotation, const Vector3 &p_velocity, const Vector3 &p_turning, bool p_taken, LocalVector<PlanetNet::Walker::Deck> &r_decks) const;
+	bool _deck_under(const PlanetNet::EntityState &p_who, PlanetNet::EntityState &r_deck) const;
+	bool _drawn_deck(uint64_t p_id, Transform3D &r_xf) const;
+	bool _drawn_ship(uint64_t p_id, Transform3D &r_xf) const;
+	// Something the server said happened at a place, at a tick: aboard a ship, there on it as it is drawn.
+	Vector3 _drawn_point(const Vector3 &p_point, uint32_t p_tick) const;
+	Vector3 _drawn_at(const PlanetNet::WalkerState &p_state, double p_tick) const;
+	// set_aim_point: the ship it is on (0: the world), and where there.
+	bool aim_placed = false;
+	uint64_t aim_on = 0;
+	Vector3 aim_place;
+	void _place_aim();
 	bool teleport_restart = false;
 	uint32_t last_confirmed_tick = 0;
 	Vector3 smoothing; // visual offset left by the last corrections, decaying to zero
@@ -338,14 +395,24 @@ public:
 	// player is go here, not to a walker of its own (planet-demo docs/ARCHITECTURE.md, "One path").
 	Vector3 get_up_at(const Vector3 &p_point) const { return walker.up_at(p_point); }
 	double get_ground_radius(const Vector3 &p_dir) const { return walker.ground_radius(p_dir.normalized()); }
-	Variant cast_ray(const Vector3 &p_from, const Vector3 &p_to) const {
+	// The ships in the way are where they are drawn: what asks looks at the screen.
+	Variant cast_ray(const Vector3 &p_from, const Vector3 &p_to) {
+		LocalVector<PlanetNet::Walker::Deck> drawn;
+		_gather_drawn_decks(drawn);
+		SWAP(drawn, walker.decks);
 		Vector3 on;
-		if (walker.cast(p_from, p_to, on)) {
-			return on;
-		}
-		return Variant();
+		const bool met = walker.cast(p_from, p_to, on);
+		SWAP(drawn, walker.decks);
+		return met ? Variant(on) : Variant();
 	}
-	bool in_sight(const Vector3 &p_from, const Vector3 &p_to, double p_slack) const { return walker.sees(p_from, p_to, p_slack); }
+	bool in_sight(const Vector3 &p_from, const Vector3 &p_to, double p_slack) {
+		LocalVector<PlanetNet::Walker::Deck> drawn;
+		_gather_drawn_decks(drawn);
+		SWAP(drawn, walker.decks);
+		const bool seen = walker.sees(p_from, p_to, p_slack);
+		SWAP(drawn, walker.decks);
+		return seen;
+	}
 	// From the predicted player's feet, as the server judges it from the player's.
 	bool can_cast_at(const Vector3 &p_point) const { return walker.can_cast_from(predicted.position, p_point); }
 	bool is_inside(const Vector3 &p_point) const { return walker.inside(p_point); }
@@ -353,12 +420,41 @@ public:
 	// from a muzzle through a point; a line drawn straight from an eye flattened by `amount` -- the camera's,
 	// for what is under the crosshair; the first surface along a path, {point, normal, chord} or {}; and where
 	// the predicted player's shot would start.
-	void set_bend(double p_ground_radius, double p_radius, double p_sea_radius, double p_fade_start, double p_fade_end) {
-		walker.set_bend(p_ground_radius, p_radius, p_sea_radius, p_fade_start, p_fade_end);
+	void set_bend(double p_ground_radius, double p_radius, double p_sea_radius, double p_fade_start, double p_fade_end, double p_relief_start, double p_relief_end) {
+		walker.set_bend(p_ground_radius, p_radius, p_sea_radius, p_fade_start, p_fade_end, p_relief_start, p_relief_end);
 	}
 	PackedVector3Array shot_path(const Vector3 &p_from, const Vector3 &p_through, double p_range) const { return walker.shot_path_points(p_from, p_through, p_range); }
+	// A shot as it is to be drawn, true points (Walker::shot_line_points): fired the way `p_way`, a cast's.
+	PackedVector3Array shot_line(const Vector3 &p_from, const Vector3 &p_way, const Vector3 &p_through, double p_range, bool p_above) const { return walker.shot_line_points(p_from, p_way, p_through, p_range, p_above); }
+	// What is under the crosshair, each thing where it is drawn (Walker::pick), the ships as they are on the screen; and the way
+	// the predicted player's shot goes to pass through a point there.
+	Dictionary pick(const Vector3 &p_eye, const Vector3 &p_dir, double p_range, double p_amount) {
+		LocalVector<PlanetNet::Walker::Deck> drawn;
+		_gather_drawn_decks(drawn);
+		SWAP(drawn, walker.decks);
+		const Dictionary d = walker.pick(p_eye, p_dir, p_range, p_amount, predicted.deck);
+		SWAP(drawn, walker.decks);
+		return d;
+	}
+	Vector3 shot_way(const Vector3 &p_from, const Vector3 &p_through) {
+		LocalVector<PlanetNet::Walker::Deck> drawn;
+		_gather_drawn_decks(drawn);
+		SWAP(drawn, walker.decks);
+		const Vector3 way = walker.shot_way(p_from, p_through, predicted.deck);
+		SWAP(drawn, walker.decks);
+		return way;
+	}
+	// Where a point is drawn for an eye at `p_eye`, on the planet's own terms: a shot's end, along the line it is seen on.
+	Vector3 drawn_at(const Vector3 &p_eye, const Vector3 &p_point) const { return walker.bend_at(p_eye).to_drawn(p_eye, p_point); }
 	PackedVector3Array drawn_path(const Vector3 &p_eye, const Vector3 &p_dir, double p_range, double p_amount) const { return walker.drawn_path_points(p_eye, p_dir, p_range, p_amount); }
-	Dictionary trace_path(const PackedVector3Array &p_points) const { return walker.trace_points(p_points); }
+	Dictionary trace_path(const PackedVector3Array &p_points) {
+		LocalVector<PlanetNet::Walker::Deck> drawn;
+		_gather_drawn_decks(drawn);
+		SWAP(drawn, walker.decks);
+		const Dictionary d = walker.trace_points(p_points);
+		SWAP(drawn, walker.decks);
+		return d;
+	}
 	Vector3 get_predicted_muzzle() const { return walker.muzzle(predicted); }
 	Dictionary get_bend() const { return walker.bend_info(); }
 	Vector3 drawn_way(const Vector3 &p_from, const Vector3 &p_through) const { return walker.drawn_way(p_from, p_through); }
@@ -369,9 +465,68 @@ public:
 	Vector3 get_predicted_display_position() const;
 	Quaternion get_predicted_display_rotation() const;
 	Quaternion get_predicted_rotation() const { return predicted.rotation; }
-	Vector3 get_predicted_velocity() const { return predicted.velocity; }
+	// Aboard, over the deck: a body stands still on a raft under way.
+	Vector3 get_predicted_velocity() const {
+		Transform3D xf;
+		if (predicted.deck != 0 && _drawn_deck(predicted.deck, xf)) {
+			return xf.basis.xform(predicted.drift);
+		}
+		return predicted.velocity;
+	}
 	// PlanetNet::WalkerMode: 0 on the ground, 1 in the air, 2 climbing, 3 gliding.
 	int get_predicted_mode() const { return int(predicted.mode); }
+	// The sea (planet-demo docs/SWIMMING.md). Whether there is any here is the server's to say (its welcome); the sky's
+	// offset, as the server has it, and the moment of the sky's clock the sea is drawn at this frame, both the game's.
+	bool get_water() const { return walker.water.on; }
+	void set_sky_shift(double p_offset, double p_from_tick, double p_before) {
+		walker.water.sky_offset = p_offset;
+		walker.water.sky_from = p_from_tick;
+		walker.water.sky_before = p_before;
+	}
+	void set_sea_drawn(double p_seconds) { sea_drawn = p_seconds < 0.0 ? -1.0 : std::fmod(p_seconds, PlanetNet::SeaWaves::ROUND_S); }
+	void set_float_type(int p_type, const Dictionary &p_shape) {
+		PlanetNet::FloatShape s;
+		ERR_FAIL_COND(!s.take(p_shape));
+		float_types[p_type] = s;
+	}
+	// How rough the sea is round the player, as its prediction has it; how much water is over a point in it at the
+	// newest predicted tick, and at the moment drawn.
+	double get_predicted_sea() const { return double(predicted.sea) / 1000.0; }
+	double water_over(const Vector3 &p_point) const { return walker.wet_at(p_point, get_predicted_sea(), walker.water.seconds_at(double(predicted_tick))).over; }
+	// How the sea carries what is at a point, m/s (Walker::flow_at): a body swimming is posed by how it goes through the
+	// water, not over the ground.
+	Vector3 water_flow_at(const Vector3 &p_point) const {
+		const double seconds = walker.water.seconds_at(server_time);
+		const PlanetNet::Walker::Wet wet = walker.wet_at(p_point, get_predicted_sea(), seconds);
+		return wet.on ? walker.flow_at(p_point, get_predicted_sea(), seconds, wet.over - walker.float_depth) : Vector3();
+	}
+	double water_drawn_over(const Vector3 &p_point) const { return walker.wet_at(p_point, get_predicted_sea(), sea_drawn >= 0.0 ? sea_drawn : walker.water.seconds_at(server_time)).over; }
+	double water_column(const Vector3 &p_point) const { return walker.wet_at(p_point, get_predicted_sea(), walker.water.seconds_at(double(predicted_tick))).column; }
+	// What the player stands on that floats (0: nothing), its place on it, and whether it is at its oar.
+	int64_t get_predicted_deck() const { return int64_t(predicted.deck); }
+	Vector3 get_predicted_berth() const { return predicted.berth; }
+	bool is_predicted_helm() const { return predicted.deck != 0 && (predicted.flags & PlanetNet::FLAG_HELM); }
+	// Vessels: whether one is predicted here, its frame as it is drawn (its deck's: a rider's place in it is its berth),
+	// and what is known of it as drawn: {helmsman, stick, turn, velocity, spin (about its up), whirl (rad/s about its own axes), throttle, locked, kept_turn, knock (m/s it last met something at), up}.
+	bool is_vessel_predicted(int64_t p_id) const { return vessels.has(uint64_t(p_id)); }
+	Transform3D get_deck_transform(int64_t p_id) const {
+		Transform3D xf;
+		_drawn_deck(uint64_t(p_id), xf);
+		return xf;
+	}
+	Dictionary get_vessel(int64_t p_id) const;
+	// The same of what a vessel is predicted at, at a tick still held: {position, rotation, velocity}, or {}.
+	Dictionary get_vessel_at(int64_t p_id, int p_tick) const;
+	// What another entity stands on that moves (0: nothing), and where on it, as drawn.
+	int64_t get_entity_deck(int64_t p_id) const;
+	Vector3 get_entity_berth(int64_t p_id) const;
+	// Which way is up for whoever is aboard a ship -- its floor's -- as drawn; the world's for anyone else.
+	Vector3 get_predicted_up() const;
+	Vector3 get_entity_up(int64_t p_id) const;
+	// What the next ticks' input aims at (set_ability_input's aim, until it is set again): what is at `p_point` on the screen.
+	// Each tick is told of it as an offset from where the player is at that tick -- a ship takes them 2 m in one -- and where it
+	// is then: something on a ship goes with that, anything else stays where it is.
+	void set_aim_point(const Vector3 &p_point);
 	bool is_predicted_crouching() const { return (predicted.flags & PlanetNet::FLAG_CROUCH) != 0; }
 	// Stamina in the walker's units (0..stamina_max), and whether it is spent out and refilling.
 	int get_predicted_stamina() const { return int(predicted.stamina); }
@@ -389,7 +544,14 @@ public:
 	// The direction yaw is measured from at the predicted position (WalkerState::reference). A game
 	// turns its camera heading into input yaw with this: atan2(heading . (reference x up), heading .
 	// reference).
-	Vector3 get_predicted_reference() const { return PlanetNet::Walker::transport(predicted.reference, walker.up_at(predicted.position)); }
+	Vector3 get_predicted_reference() const {
+		Transform3D ship;
+		if (_drawn_ship(predicted.deck, ship)) {
+			return ship.basis.xform(predicted.reference); // its floor's own, as the game sees it
+		}
+		const PlanetNet::Walker::Deck *d = predicted.deck != 0 ? walker.deck_of(predicted.deck) : nullptr;
+		return PlanetNet::Walker::transport(d != nullptr ? d->xf.basis.xform(predicted.reference) : predicted.reference, walker.up_at(predicted.position));
+	}
 	// The raw prediction for a tick still in the history, or Vector3() if it is not.
 	Vector3 get_predicted_position_at(int p_tick) const;
 	Dictionary get_prediction_stats() const;

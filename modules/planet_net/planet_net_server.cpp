@@ -33,6 +33,7 @@
 #include "core/io/dir_access.h"
 #include "core/io/file_access.h"
 #include "core/object/class_db.h"
+#include "core/math/geometry_3d.h"
 #include "core/os/os.h"
 
 using namespace PlanetNet;
@@ -251,6 +252,11 @@ void PlanetNetServer::set_entity_position(int64_t p_id, const Vector3 &p_positio
 	Entity *e = entities.getptr(uint64_t(p_id));
 	ERR_FAIL_NULL(e);
 	e->state.position = p_position;
+	if (e->walk.deck != 0) {
+		e->walk.deck = 0; // put somewhere else than where it stood
+		e->walk.flags &= ~FLAG_HELM;
+		e->walk.reference = Vector3();
+	}
 }
 
 void PlanetNetServer::set_entity_state(int64_t p_id, const Vector3 &p_position, const Quaternion &p_rotation, const Vector3 &p_velocity) {
@@ -278,6 +284,39 @@ Vector3 PlanetNetServer::get_entity_position_at(int64_t p_id, double p_tick) con
 		return e->state.position;
 	}
 	return e->history[ia].lerp(e->history[ib], p_tick - t0);
+}
+
+// Aboard something, a target is where it stood on that at the tick asked for -- on the vessel as it is now: the vessel
+// is not in the attacker's past, its client predicts it (planet-demo docs/SHIPS.md, "Lag compensation").
+Vector3 PlanetNetServer::_target_at(uint64_t p_id, double p_tick, uint64_t &r_deck, Vector3 &r_berth) const {
+	r_deck = 0;
+	r_berth = Vector3();
+	const Entity *e = entities.getptr(p_id);
+	if (e == nullptr) {
+		return Vector3();
+	}
+	uint64_t deck = e->walk.deck;
+	Vector3 berth = e->walk.berth;
+	const double t0 = Math::floor(p_tick);
+	if (t0 >= 0.0 && t0 + 1.0 <= double(tick) && double(tick) - t0 < HISTORY_TICKS) {
+		const int ia = int(uint32_t(t0) % HISTORY_TICKS);
+		const int ib = int((uint32_t(t0) + 1) % HISTORY_TICKS);
+		if (e->history_tick[ia] == uint32_t(t0) && e->history_tick[ib] == uint32_t(t0) + 1) {
+			if (e->history_deck[ia] != e->history_deck[ib] || e->history_deck[ia] == 0) {
+				return get_entity_position_at(int64_t(p_id), p_tick);
+			}
+			deck = e->history_deck[ia];
+			berth = e->history_berth[ia].lerp(e->history_berth[ib], p_tick - t0);
+		}
+	}
+	const Entity *d = deck != 0 ? entities.getptr(deck) : nullptr;
+	const FloatShape *shape = d != nullptr ? float_types.getptr(int(d->state.type)) : nullptr;
+	if (shape == nullptr) {
+		return get_entity_position_at(int64_t(p_id), p_tick);
+	}
+	r_deck = deck;
+	r_berth = berth;
+	return shape->deck_xf(d->state.position, d->state.rotation).xform(berth);
 }
 
 int PlanetNetServer::get_entity_owner(int64_t p_id) const {
@@ -382,6 +421,7 @@ void PlanetNetServer::_resolve_swings() {
 			a->swing_hits.clear();
 		}
 		const WalkerState swing = walker_state(*a);
+		_gather_decks(a->state, attacker);
 		for (KeyValue<uint64_t, Entity> &T : entities) {
 			Entity &t = T.value;
 			if (T.key == attacker || t.health_max <= 0) {
@@ -401,8 +441,10 @@ void PlanetNetServer::_resolve_swings() {
 			if (t.state.position.distance_squared_to(centre) > near * near) {
 				continue;
 			}
-			const Vector3 then = get_entity_position_at(int64_t(T.key), at);
-			if (!walker.swing_reaches(swing, then, TARGET_RADIUS)) {
+			uint64_t on = 0;
+			Vector3 berth;
+			const Vector3 then = _target_at(T.key, at, on, berth);
+			if (!walker.swing_reaches_aboard(swing, on, berth, then, TARGET_RADIUS)) {
 				continue;
 			}
 			a->swing_hits.push_back(T.key);
@@ -466,7 +508,7 @@ void PlanetNetServer::_send_health(const Entity &p_entity) {
 	link.send(p_entity.owner_peer, CHANNEL_CONTROL, w.data(), true);
 }
 
-void PlanetNetServer::_send_cast(uint64_t p_caster, const Entity &p_entity, uint32_t p_start, const Vector3 *p_end, float p_speed) {
+void PlanetNetServer::_send_cast(uint64_t p_caster, const Entity &p_entity, uint32_t p_start, const Vector3 *p_end, float p_speed, const Vector3 &p_way) {
 	const Vector3 end = p_end != nullptr ? *p_end : p_entity.walk.aim;
 	Writer w;
 	w.u8(MSG_CAST);
@@ -480,6 +522,9 @@ void PlanetNetServer::_send_cast(uint64_t p_caster, const Entity &p_entity, uint
 	w.f64(end.y);
 	w.f64(end.z);
 	w.f32(p_speed);
+	w.f32(float(p_way.x));
+	w.f32(float(p_way.y));
+	w.f32(float(p_way.z));
 	for (KeyValue<int, Client> &C : clients) {
 		const Client &c = C.value;
 		const View *seen = c.views.getptr(p_caster);
@@ -494,23 +539,33 @@ void PlanetNetServer::_send_cast(uint64_t p_caster, const Entity &p_entity, uint
 	cast["tick"] = int(p_start);
 	cast["end"] = end;
 	cast["speed"] = p_speed;
+	cast["way"] = p_way;
 	emit_signal(SNAME("cast"), cast);
 }
 
-// A shot from `r_attacker` (the move it is in), on the tick it is fired: its path from the muzzle through the point
-// it was aimed at, turned by its spread (Walker::shot_path_along, bent as the planet is drawn). Its first
-// Gun::instant metres are judged now, each body where the shooter saw it (`p_at`, as a swing's); the rest, if
-// nothing met it, flies as a bullet (_fly_bullets).
+// A shot from `r_attacker` (the move it is in), on the tick it is fired: the line from its muzzle through the point it was
+// aimed at, straight as its shooter sees it, turned by its spread. Each thing is judged where that line meets it as it is
+// drawn (Walker::Line). Its first Gun::instant metres are judged now, each body where the shooter saw it (`p_at`, as a
+// swing's); the rest, if nothing met it, flies as a bullet (_fly_bullets).
 void PlanetNetServer::_resolve_shot(uint64_t p_attacker, Entity &r_attacker, double p_at) {
 	const WalkerState shooter = walker_state(r_attacker);
 	const Move &m = moves().get(shooter.action);
+	_gather_decks(r_attacker.state, p_attacker);
+	// And whatever ship it is aimed at, for how that is drawn.
+	for (const uint64_t id : deck_ids) {
+		const Entity *d = entities.getptr(id);
+		const FloatShape *shape = d != nullptr ? float_types.getptr(int(d->state.type)) : nullptr;
+		if (shape != nullptr && shape->ship && walker.deck_of(id) == nullptr && d->state.position.distance_to(shooter.aim) < shape->reach + Walker::ON_SHIP) {
+			_push_deck(id, *d, *shape, 0);
+		}
+	}
 	const Vector3 from = walker.muzzle(shooter);
 	// Spread by how settled the aim was (Gun::spread_*), drawn here from the server's own numbers: a client
 	// predicts everything else of a shot, never this, so it cannot aim to cancel it.
 	const Gun &gun = moves().gun(shooter.weapon);
 	const double settled = CLAMP(double(shooter.shot_settle) / MAX(1.0, 2.0 * double(gun.settle_ticks)), 0.0, 1.0);
 	const double spread = (gun.spread_max + (gun.spread_min - gun.spread_max) * settled) * shot_spread;
-	Vector3 way = walker.drawn_way(from, shooter.aim);
+	Vector3 way = walker.shot_way(from, shooter.aim, shooter.deck);
 	if (way == Vector3()) {
 		way = -walker.up_at(from);
 	}
@@ -525,43 +580,46 @@ void PlanetNetServer::_resolve_shot(uint64_t p_attacker, Entity &r_attacker, dou
 		const double a = Math::TAU * _shot_random();
 		way = (way + e1 * (r * Math::cos(a)) + e2 * (r * Math::sin(a))).normalized();
 	}
-	LocalVector<Vector3> path;
-	walker.shot_path_along(from, way, m.range, path);
+	const Bend bend = walker.bend_at(from);
+	Walker::Line line;
+	Walker::line_along(bend, from, way, m.range, line);
+	const double chord = m.range / double(line.ground.size() - 1);
 	// Cut where the game puts something in its way (a tree, a boulder): it goes no further.
 	int64_t obstacle = -1;
 	Vector3 obstacle_point;
-	_shot_obstacle(path, obstacle, obstacle_point);
+	_shot_obstacle(line, obstacle, obstacle_point);
 	// Split where its instant part ends.
-	const bool flies = gun.speed > 0.0 && gun.instant < m.range;
-	LocalVector<Vector3> near;
-	LocalVector<Vector3> rest;
-	double run = 0.0;
-	near.push_back(path[0]);
-	for (uint32_t k = 0; k + 1 < path.size(); ++k) {
-		const double len = path[k].distance_to(path[k + 1]);
-		if (flies && run + len >= gun.instant && rest.is_empty()) {
-			const Vector3 cut = path[k].lerp(path[k + 1], len > 1e-9 ? (gun.instant - run) / len : 0.0);
-			near.push_back(cut);
-			rest.push_back(cut);
+	const uint32_t whole = uint32_t(gun.instant / chord);
+	const bool flies = gun.speed > 0.0 && gun.instant < m.range && whole + 1 < line.ground.size();
+	Walker::Line near = line;
+	Bullet b;
+	if (flies) {
+		const double part = gun.instant / chord - double(whole);
+		auto split = [&](const LocalVector<Vector3> &p_all, LocalVector<Vector3> &r_near, LocalVector<Vector3> &r_rest) {
+			const Vector3 cut = p_all[whole].lerp(p_all[whole + 1], part);
+			r_near.resize(whole + 1);
+			r_near.push_back(cut);
+			r_rest.push_back(cut);
+			for (uint32_t k = whole + 1; k < p_all.size(); ++k) {
+				r_rest.push_back(p_all[k]);
+			}
+		};
+		split(line.ground, near.ground, b.line.ground);
+		split(line.air, near.air, b.line.air);
+		for (uint32_t k = 0; k < b.line.ground.size(); ++k) {
+			b.along.push_back(k == 0 ? 0.0 : (double(k) - part) * chord);
 		}
-		if (rest.is_empty()) {
-			near.push_back(path[k + 1]);
-		} else {
-			rest.push_back(path[k + 1]);
-		}
-		run += len;
 	}
 	const uint32_t start = tick - shooter.action_ticks;
 	r_attacker.cast_start = start;
 	ShotMeet meet;
-	if (_shot_meets(near, p_attacker, r_attacker.state.type, r_attacker.team, m.range, p_at, meet) || rest.size() < 2) {
-		const Vector3 end = meet.met ? meet.point : near[near.size() - 1];
-		_send_cast(p_attacker, r_attacker, start, &end);
+	if (_shot_meets(near, bend, nullptr, shooter.deck, p_attacker, r_attacker.state.type, r_attacker.team, m.range, p_at, meet) || !flies) {
+		const Vector3 end = meet.met ? meet.point : near.ground[near.ground.size() - 1];
+		_send_cast(p_attacker, r_attacker, start, &end, 0.0f, way);
 		_shot_done(p_attacker, shooter, start, from, meet, end, false, obstacle, obstacle_point);
 		return;
 	}
 	// In flight from where its instant part ended: everyone who sees the shooter is told, with its speed.
-	Bullet b;
 	b.shooter = p_attacker;
 	b.attack = shooter;
 	b.type = r_attacker.state.type;
@@ -569,23 +627,18 @@ void PlanetNetServer::_resolve_shot(uint64_t p_attacker, Entity &r_attacker, dou
 	b.start = start;
 	b.from = from;
 	b.speed = gun.speed;
+	b.aboard = shooter.deck;
+	b.bend = bend;
 	b.obstacle = obstacle;
 	b.obstacle_point = obstacle_point;
-	double along = 0.0;
-	for (uint32_t k = 0; k < rest.size(); ++k) {
-		if (k > 0) {
-			along += rest[k - 1].distance_to(rest[k]);
-		}
-		b.path.push_back(rest[k]);
-		b.along.push_back(along);
-	}
-	_send_cast(p_attacker, r_attacker, start, &rest[0], float(gun.speed));
+	_send_cast(p_attacker, r_attacker, start, &b.line.ground[0], float(gun.speed), way);
 	bullets.push_back(b);
 }
 
 // The game's obstacles along a shot's path (shot_obstacles): the path cut at the first, its id and point; false for
 // none (the path untouched).
-bool PlanetNetServer::_shot_obstacle(LocalVector<Vector3> &r_path, int64_t &r_id, Vector3 &r_point) {
+bool PlanetNetServer::_shot_obstacle(Walker::Line &r_line, int64_t &r_id, Vector3 &r_point) {
+	LocalVector<Vector3> &r_path = r_line.ground;
 	r_id = -1;
 	if (!shot_obstacles.is_valid() || r_path.size() < 2) {
 		return false;
@@ -607,6 +660,7 @@ bool PlanetNetServer::_shot_obstacle(LocalVector<Vector3> &r_path, int64_t &r_id
 	// The chord it is in: the one nearest the point.
 	uint32_t best = 0;
 	double best_d = 1e300;
+	double best_t = 0.0;
 	for (uint32_t k = 0; k + 1 < r_path.size(); ++k) {
 		const Vector3 a = r_path[k];
 		const Vector3 ab = r_path[k + 1] - a;
@@ -615,10 +669,14 @@ bool PlanetNetServer::_shot_obstacle(LocalVector<Vector3> &r_path, int64_t &r_id
 		if (dd < best_d) {
 			best_d = dd;
 			best = k;
+			best_t = t;
 		}
 	}
+	const Vector3 beside = r_line.air[best].lerp(r_line.air[best + 1], best_t);
 	r_path.resize(best + 1);
 	r_path.push_back(point);
+	r_line.air.resize(best + 1);
+	r_line.air.push_back(beside);
 	r_id = int64_t(d["id"]);
 	r_point = point;
 	return true;
@@ -626,25 +684,30 @@ bool PlanetNetServer::_shot_obstacle(LocalVector<Vector3> &r_path, int64_t &r_id
 
 // A shot's path judged: the first of the ground or a collider (Walker::trace) and the bodies' hit zones along it --
 // each body where it was at tick `p_at` (rewound), or now (`p_at` < 0). Across sides only, as blows.
-bool PlanetNetServer::_shot_meets(const LocalVector<Vector3> &p_path, uint64_t p_shooter, uint16_t p_type, uint8_t p_team, double p_range, double p_at, ShotMeet &r_meet) {
+bool PlanetNetServer::_shot_meets(const Walker::Line &p_line, const Bend &p_bend, const LocalVector<double> *p_times, uint64_t p_aboard, uint64_t p_shooter, uint16_t p_type, uint8_t p_team, double p_range, double p_at, ShotMeet &r_meet) {
 	r_meet = ShotMeet();
-	if (p_path.size() < 2) {
+	const uint32_t points = p_line.ground.size();
+	if (points < 2) {
 		return false;
 	}
-	Vector3 ground_on;
-	int ground_chord = -1;
-	const bool ground = walker.trace(p_path, ground_on, nullptr, ground_chord);
-	// How far along the path a point in chord k is: k and the fraction of the chord.
-	double best_along = double(p_path.size());
-	if (ground) {
-		const double len = p_path[ground_chord].distance_to(p_path[ground_chord + 1]);
-		best_along = double(ground_chord) + (len > 1e-9 ? p_path[ground_chord].distance_to(ground_on) / len : 0.0);
-		r_meet.met = true;
-		r_meet.point = ground_on;
+	// The ground and what stands on it, and the ships anywhere along it.
+	walker.decks.clear();
+	auto near_line = [&](const Vector3 &p_at_point, double p_within) {
+		return Geometry3D::get_closest_point_to_segment(p_at_point, p_line.ground[0], p_line.ground[points - 1]).distance_to(p_at_point) < p_within ||
+				Geometry3D::get_closest_point_to_segment(p_at_point, p_line.air[0], p_line.air[points - 1]).distance_to(p_at_point) < p_within;
+	};
+	for (const uint64_t id : deck_ids) {
+		const Entity *d = entities.getptr(id);
+		const FloatShape *shape = d != nullptr ? float_types.getptr(int(d->state.type)) : nullptr;
+		if (shape != nullptr && shape->ship && near_line(d->state.position, shape->reach + p_range * 0.05 + 20.0)) {
+			_push_deck(id, *d, *shape, 0);
+		}
 	}
-	const int last = ground ? ground_chord : int(p_path.size()) - 2;
-	const Vector3 mid = (p_path[0] + p_path[p_path.size() - 1]) * 0.5;
-	const double reach = p_path[0].distance_to(p_path[p_path.size() - 1]) * 0.5 + p_range * 0.05 + 10.0;
+	// How far along it a point in chord k is: k and the fraction of the chord.
+	double best_along = 0.0;
+	r_meet.met = walker.trace_line(p_line, p_bend, p_aboard, p_times, r_meet.point, best_along, r_meet.deck);
+	const int last = MIN(int(best_along), int(points) - 2);
+	const double reach = p_range * 0.05 + 10.0 + (p_times != nullptr ? 100.0 * MAX(Math::abs((*p_times)[0]), Math::abs((*p_times)[points - 1])) : 0.0);
 	for (KeyValue<uint64_t, Entity> &T : entities) {
 		Entity &t = T.value;
 		if (T.key == p_shooter || t.health_max <= 0) {
@@ -654,15 +717,22 @@ bool PlanetNetServer::_shot_meets(const LocalVector<Vector3> &p_path, uint64_t p
 		if (both_players ? !player_hits : (p_team != 0 && p_team == t.team)) {
 			continue;
 		}
-		if (t.state.position.distance_squared_to(mid) > reach * reach) {
+		if (!near_line(t.state.position, reach)) {
 			continue;
 		}
-		const Vector3 feet = p_at >= 0.0 ? get_entity_position_at(int64_t(T.key), p_at) : t.state.position;
-		const Vector3 up = walker.up_at(feet);
+		uint64_t on = t.walk.deck;
+		Vector3 berth;
+		const Vector3 feet = p_at >= 0.0 ? _target_at(T.key, p_at, on, berth) : t.state.position;
+		const Entity *stands = on != 0 ? entities.getptr(on) : nullptr;
+		const Vector3 up = stands != nullptr ? Basis(stands->state.rotation).get_column(1) : walker.up_at(feet);
+		// Aboard something, it is drawn as that is, and goes on with it while a bullet flies.
+		const Vector3 going = stands == nullptr || p_times == nullptr ? Vector3() : stands->state.velocity;
+		const Walker::Deck *under = walker.deck_of(on);
+		const LocalVector<Vector3> &path = on != 0 && (on == p_aboard || (under != nullptr && walker.drawn_apart(*under, p_aboard, p_bend))) ? p_line.air : p_line.ground;
 		const bool low = has_walker(t) && Walker::low_body(walker_state(t));
 		for (int c = 0; c <= last; ++c) {
-			const Vector3 &pa = p_path[c];
-			const Vector3 &pb = p_path[c + 1];
+			const Vector3 pa = path[c] - (p_times != nullptr ? going * (*p_times)[c] : Vector3());
+			const Vector3 pb = path[c + 1] - (p_times != nullptr ? going * (*p_times)[c + 1] : Vector3());
 			const double half = pa.distance_to(pb) * 0.5 + 2.5;
 			if (feet.distance_squared_to((pa + pb) * 0.5) > half * half) {
 				continue;
@@ -673,6 +743,7 @@ bool PlanetNetServer::_shot_meets(const LocalVector<Vector3> &p_path, uint64_t p
 				best_along = double(c) + f;
 				r_meet.met = true;
 				r_meet.target = T.key;
+				r_meet.deck = 0;
 				r_meet.head = head;
 				r_meet.point = pa.lerp(pb, f);
 				r_meet.feet = feet;
@@ -705,6 +776,7 @@ void PlanetNetServer::_shot_done(uint64_t p_shooter, const WalkerState &p_attack
 	shot["aim"] = p_attack.aim;
 	shot["end"] = p_end;
 	shot["target"] = int64_t(p_meet.target);
+	shot["deck"] = int64_t(p_meet.deck);
 	shot["head"] = p_meet.head;
 	shot["ground"] = p_meet.met && p_meet.target == 0;
 	shot["tick"] = int(tick);
@@ -722,24 +794,28 @@ void PlanetNetServer::_fly_bullets(double p_dt) {
 		Bullet &b = bullets[i];
 		const double to = b.flown + b.speed * p_dt;
 		const double total = b.along[b.along.size() - 1];
-		// This tick's stretch, as points.
-		LocalVector<Vector3> stretch;
-		for (uint32_t k = 0; k + 1 < b.path.size(); ++k) {
-			const double a0 = b.along[k];
-			const double a1 = b.along[k + 1];
-			if (a1 < b.flown || a0 > to) {
+		// This tick's stretch of it, and when it is at each point: at the stretch's end now.
+		Walker::Line stretch;
+		LocalVector<double> times;
+		auto put = [&](uint32_t k, double p_along) {
+			const double f = CLAMP((p_along - b.along[k]) / MAX(b.along[k + 1] - b.along[k], 1e-9), 0.0, 1.0);
+			stretch.ground.push_back(b.line.ground[k].lerp(b.line.ground[k + 1], f));
+			stretch.air.push_back(b.line.air[k].lerp(b.line.air[k + 1], f));
+			times.push_back((MIN(p_along, total) - MIN(to, total)) / b.speed);
+		};
+		for (uint32_t k = 0; k + 1 < b.along.size(); ++k) {
+			if (b.along[k + 1] < b.flown || b.along[k] > to) {
 				continue;
 			}
-			const double len = MAX(a1 - a0, 1e-9);
-			if (stretch.is_empty()) {
-				stretch.push_back(b.path[k].lerp(b.path[k + 1], CLAMP((b.flown - a0) / len, 0.0, 1.0)));
+			if (times.is_empty()) {
+				put(k, b.flown);
 			}
-			stretch.push_back(b.path[k].lerp(b.path[k + 1], CLAMP((to - a0) / len, 0.0, 1.0)));
+			put(k, MIN(to, b.along[k + 1]));
 		}
 		ShotMeet meet;
-		const bool met = _shot_meets(stretch, b.shooter, b.type, b.team, b.speed * p_dt, -1.0, meet);
+		const bool met = _shot_meets(stretch, b.bend, &times, b.aboard, b.shooter, b.type, b.team, b.speed * p_dt, -1.0, meet);
 		if (met || to >= total) {
-			const Vector3 end = met ? meet.point : b.path[b.path.size() - 1];
+			const Vector3 end = met ? meet.point : b.line.ground[b.line.ground.size() - 1];
 			Writer w;
 			w.u8(MSG_SHOT_END);
 			w.u64(b.shooter);
@@ -748,6 +824,7 @@ void PlanetNetServer::_fly_bullets(double p_dt) {
 			w.f64(end.y);
 			w.f64(end.z);
 			w.u64(meet.target);
+			w.u32(tick);
 			for (KeyValue<int, Client> &C : clients) {
 				if (C.value.welcomed) {
 					link.send(C.key, CHANNEL_CONTROL, w.data(), true);
@@ -788,6 +865,14 @@ void PlanetNetServer::_strike(uint64_t p_attacker, const WalkerState &p_attack, 
 			result = walker.shot_strike(p_attack, ts, p_head, reaction, damage);
 		} else {
 			result = walker.strike(p_attack, ts, reaction, damage, GUARD_BREAK_PUSH);
+		}
+		if (ts.deck != 0) {
+			// Struck aboard: the push is the deck's frame's.
+			const Entity *raft = entities.getptr(ts.deck);
+			if (raft != nullptr) {
+				ts.drift = Basis(raft->state.rotation).xform_inv(ts.velocity - (ts.velocity == r_target.state.velocity ? raft->state.velocity : Vector3()));
+				ts.drift.y = 0.0;
+			}
 		}
 		store_walker_state(r_target, ts);
 
@@ -857,6 +942,8 @@ void PlanetNetServer::_record_history(Entity &r_entity) {
 	const int i = int(tick % HISTORY_TICKS);
 	r_entity.history[i] = r_entity.state.position;
 	r_entity.history_tick[i] = tick;
+	r_entity.history_deck[i] = r_entity.walk.deck;
+	r_entity.history_berth[i] = r_entity.walk.berth;
 }
 
 void PlanetNetServer::poll(double p_delta) {
@@ -1163,6 +1250,7 @@ void PlanetNetServer::_send_welcome(int p_peer, uint64_t p_entity, const Transfo
 	w.f64(walker.uniform_down.y);
 	w.f64(walker.uniform_down.z);
 	w.f64(walker.gravity);
+	w.u8(walker.water.on ? 1 : 0);
 	w.u8(p_carry != nullptr ? 1 : 0);
 	if (p_carry != nullptr) {
 		for (int i = 0; i < 3; ++i) {
@@ -1232,6 +1320,8 @@ void PlanetNetServer::_bind(int p_peer, Client &r_client, uint64_t p_id) {
 			}
 			r_client.inputs.erase(k);
 			r_client.input_views.erase(k);
+			walker.water.tick = k;
+			_gather_decks(e->state, p_id);
 			st = walker.step(st, r_client.last_input, dt);
 		}
 		store_walker_state(*e, st);
@@ -1322,12 +1412,15 @@ void PlanetNetServer::strike(int64_t p_attacker, int64_t p_target, const Vector3
 }
 
 namespace {
-constexpr uint32_t MAGIC_EXPORT = 0x58454e50; // "PNEX"
+constexpr uint32_t MAGIC_EXPORT = 0x33454e50; // "PNE3"
+constexpr uint32_t MAGIC_EXPORT_WHOLE = 0x32454e50; // "PNE2": the sea's fields and the deck's always there (WALK_WHOLE)
+constexpr uint32_t MAGIC_EXPORT_DRY = 0x58454e50; // "PNEX": from before the sea (WalkerState::sea); stores hold them
 enum ExportFlags : uint8_t {
 	EXPORT_WALKER = 1,
 	EXPORT_NPC = 2,
 	EXPORT_PERSISTENT = 4,
 	EXPORT_PLAYER = 8,
+	EXPORT_VESSEL = 16, // what a vessel's next tick needs beyond its state (planet_vessel.h)
 };
 } // namespace
 
@@ -1350,7 +1443,8 @@ void PlanetNetServer::_write_entity(Writer &w, uint64_t p_id, const Entity &p_en
 	w.u64(s.look);
 	const bool player = s.type == ENTITY_TYPE_PLAYER;
 	const uint8_t flags = (has_walker(p_entity) ? EXPORT_WALKER : 0) | (p_entity.npc ? EXPORT_NPC : 0) |
-			(p_entity.persistent ? EXPORT_PERSISTENT : 0) | (player ? EXPORT_PLAYER : 0);
+			(p_entity.persistent ? EXPORT_PERSISTENT : 0) | (player ? EXPORT_PLAYER : 0) |
+			(float_types.has(int(s.type)) ? EXPORT_VESSEL : 0);
 	w.u8(flags);
 	w.u8(p_entity.team);
 	w.u32(uint32_t(p_entity.health));
@@ -1379,6 +1473,9 @@ void PlanetNetServer::_write_entity(Writer &w, uint64_t p_id, const Entity &p_en
 			}
 		}
 		w.text(key);
+	}
+	if (flags & EXPORT_VESSEL) {
+		write_vessel(w, _vessel_of(p_id, p_entity));
 	}
 }
 
@@ -1410,12 +1507,14 @@ PackedInt64Array PlanetNetServer::import_entities(const PackedByteArray &p_bytes
 	const Quaternion turn_q = turn.get_quaternion();
 	PackedInt64Array out;
 	Reader r(p_bytes.ptr(), uint32_t(p_bytes.size()));
-	if (r.u32() != MAGIC_EXPORT) {
+	const uint32_t magic = r.u32();
+	if (magic != MAGIC_EXPORT && magic != MAGIC_EXPORT_WHOLE && magic != MAGIC_EXPORT_DRY) {
 		ERR_FAIL_V_MSG(out, "Not an entity export.");
 	}
 	const uint32_t from_tick = r.u32();
 	const uint32_t n = r.u32();
 	const double dt = 1.0 / TICK_HZ;
+	LocalVector<uint64_t> vessels;
 	for (uint32_t i = 0; i < n && r.ok(); ++i) {
 		EntityState s;
 		s.id = r.u64();
@@ -1440,7 +1539,7 @@ PackedInt64Array PlanetNetServer::import_entities(const PackedByteArray &p_bytes
 		const uint8_t awareness = r.u8();
 		WalkerState walk;
 		if (flags & EXPORT_WALKER) {
-			read_walk(r, walk);
+			read_walk(r, walk, magic == MAGIC_EXPORT ? WALK_NOW : (magic == MAGIC_EXPORT_WHOLE ? WALK_WHOLE : WALK_DRY));
 		}
 		WalkerInput npc_in;
 		if (flags & EXPORT_NPC) {
@@ -1456,6 +1555,10 @@ PackedInt64Array PlanetNetServer::import_entities(const PackedByteArray &p_bytes
 		String key;
 		if (flags & EXPORT_PLAYER) {
 			key = r.text();
+		}
+		Vessel vessel;
+		if (flags & EXPORT_VESSEL) {
+			vessel = read_vessel(r);
 		}
 		if (!r.ok()) {
 			break;
@@ -1478,7 +1581,7 @@ PackedInt64Array PlanetNetServer::import_entities(const PackedByteArray &p_bytes
 			e->mirror = true; // until it is made ours below
 		}
 		e->state = s;
-		e->walk = moved ? carry_state(walk, p_transform) : walk;
+		e->walk = moved ? carry_state(walk, p_transform, true) : walk;
 		e->walk.position = s.position;
 		e->walk.velocity = s.velocity;
 		e->walk.rotation = s.rotation;
@@ -1487,8 +1590,21 @@ PackedInt64Array PlanetNetServer::import_entities(const PackedByteArray &p_bytes
 		e->health_max = health_max;
 		e->awareness = awareness;
 		e->npc_input = npc_in;
+		if (flags & EXPORT_VESSEL) {
+			if (moved) {
+				carry_vessel(vessel, p_transform);
+			}
+			_store_vessel(*e, vessel);
+			e->walk.sea = vessel.sea;
+			e->walk.sea_to = vessel.sea;
+			const FloatShape *shape = float_types.getptr(int(s.type));
+			if (shape != nullptr && shape->deck) {
+				vessels.push_back(s.id);
+			}
+		}
 		if (p_mirror) {
 			e->mirror = true;
+			e->mirror_tick = from_tick;
 			e->npc = false;
 			e->persistent = false;
 			e->owner_peer = 0;
@@ -1497,15 +1613,11 @@ PackedInt64Array PlanetNetServer::import_entities(const PackedByteArray &p_bytes
 			e->npc = (flags & EXPORT_NPC) != 0;
 			e->persistent = (flags & EXPORT_PERSISTENT) != 0;
 			e->walk_tick = from_tick;
-			if (e->npc && from_tick < tick) {
-				// Stepped on to now, on the input its brain last gave it -- for CARRY_MAX_TICKS at most: from a
-				// store, hours on, it had walked 118 km in 13 s of one poll.
-				WalkerState st = walker_state(*e);
-				for (uint32_t k = MAX(from_tick, tick > CARRY_MAX_TICKS ? tick - CARRY_MAX_TICKS : 0u); k < tick; ++k) {
-					st = walker.step(st, e->npc_input, dt);
-				}
-				store_walker_state(*e, st);
-				e->walk_tick = 0;
+			const FloatShape *floats = float_types.getptr(int(s.type));
+			if (floats != nullptr && !floats->deck && !moved && from_tick < tick && tick - from_tick < CARRY_MAX_TICKS) {
+				// On to now, as it was going, over the sea's curve.
+				const double r = e->state.position.length();
+				e->state.position = (e->state.position + e->state.velocity * (double(tick - from_tick) * dt)).normalized() * r;
 			}
 			if (flags & EXPORT_PLAYER) {
 				e->await_key = key;
@@ -1513,16 +1625,59 @@ PackedInt64Array PlanetNetServer::import_entities(const PackedByteArray &p_bytes
 				// From another zone's frame: its client is told the carry when bound, and its inputs turned.
 				e->arrival_carried = moved;
 				e->arrival_carry = p_transform;
-				// Its client may be here already, on standby.
-				for (KeyValue<int, Client> &C : clients) {
-					if (C.value.entity == 0 && !key.is_empty() && C.value.player_key == key) {
-						_bind(C.key, C.value, s.id);
-						break;
-					}
-				}
 			}
 		}
 		out.push_back(int64_t(s.id));
+	}
+	// Everyone who came with what they stand on, and what they stand on, on to now together: the vessels first, then
+	// those aboard (planet-demo docs/SHIPS.md).
+	if (moved) {
+		for (int i = 0; i < out.size(); ++i) {
+			Entity *e = entities.getptr(uint64_t(out[i]));
+			if (e != nullptr && e->walk.deck != 0 && !entities.has(e->walk.deck)) {
+				// What it stood on stayed in the zone it left.
+				e->walk.deck = 0;
+				e->walk.reference = Vector3();
+				e->walk.flags &= ~FLAG_HELM;
+			}
+		}
+	}
+	if (!vessels.is_empty()) {
+		_catch_up_vessels(vessels, from_tick);
+	}
+	_find_decks();
+	walker.clear_bodies();
+	if (p_mirror) {
+		return out;
+	}
+	for (int i = 0; i < out.size(); ++i) {
+		const uint64_t id = uint64_t(out[i]);
+		Entity *e = entities.getptr(id);
+		if (e == nullptr) {
+			continue;
+		}
+		if (e->npc && from_tick < tick) {
+			// Stepped on to now, on the input its brain last gave it -- for CARRY_MAX_TICKS at most: from a
+			// store, hours on, it had walked 118 km in 13 s of one poll.
+			WalkerState st = walker_state(*e);
+			_gather_decks(e->state, id);
+			for (uint32_t k = MAX(from_tick, tick > CARRY_MAX_TICKS ? tick - CARRY_MAX_TICKS : 0u); k < tick; ++k) {
+				walker.water.tick = k + 1;
+				st = walker.step(st, e->npc_input, dt);
+			}
+			store_walker_state(*e, st);
+			e->walk_tick = 0;
+		}
+		if (e->await_key.is_empty()) {
+			continue;
+		}
+		// Its client may be here already, on standby.
+		for (KeyValue<int, Client> &C : clients) {
+			if (C.value.entity == 0 && C.value.player_key == e->await_key) {
+				_bind(C.key, C.value, id);
+				break;
+			}
+		}
 	}
 	return out;
 }
@@ -1586,19 +1741,27 @@ void PlanetNetServer::_acknowledge(Client &r_client, uint32_t p_seq) {
 void PlanetNetServer::_step() {
 	++tick;
 	const double dt = 1.0 / TICK_HZ;
+	walker.water.tick = tick;
+	if (!float_types.is_empty()) {
+		_step_floats(dt);
+	}
+	_find_decks();
 	// The solid bodies as they stand before anyone moves this tick; each walker steps against the others.
-	LocalVector<uint64_t> solid_ids;
-	LocalVector<Vector3> solid_feet;
-	LocalVector<double> solid_radii;
+	LocalVector<Solid> solids;
 	if (!solid_types.is_empty()) {
 		for (const KeyValue<uint64_t, Entity> &E : entities) {
 			const double *r = solid_types.getptr(int(E.value.state.type));
 			if (r != nullptr && !(E.value.walk.flags & FLAG_NOCLIP)) {
-				solid_ids.push_back(E.key);
+				Solid solid;
+				solid.id = E.key;
 				// Where the clients have it: through the wire's rounding, so a prediction against a body
 				// that stands still is exact.
-				solid_feet.push_back(Wire::encode(E.value.state, regions).decode(E.key, regions).position);
-				solid_radii.push_back(*r);
+				solid.feet = Wire::encode(E.value.state, regions).decode(E.key, regions).position;
+				solid.radius = *r;
+				solid.deck = E.value.walk.deck;
+				const Vector3 &at = E.value.walk.berth;
+				solid.berth = Vector3(float(at.x), float(at.y), float(at.z));
+				solids.push_back(solid);
 			}
 		}
 	}
@@ -1632,16 +1795,13 @@ void PlanetNetServer::_step() {
 			++client.view_tick; // a repeated input: the screen moved on a tick too
 		}
 		client.input_views.erase(tick);
-		walker.body_feet.clear();
-		walker.body_radii.clear();
-		for (uint32_t k = 0; k < solid_ids.size(); ++k) {
-			if (solid_ids[k] != client.entity && solid_feet[k].distance_squared_to(e->state.position) < 100.0) {
-				walker.body_feet.push_back(solid_feet[k]);
-				walker.body_radii.push_back(solid_radii[k]);
-			}
-		}
+		_gather_decks(e->state, client.entity);
+		_add_bodies(solids, *e, client.entity);
 		const WalkerState s = walker.step(walker_state(*e), client.last_input, dt);
 		store_walker_state(*e, s);
+		if (s.deck != 0 && (s.flags & FLAG_HELM)) {
+			_take_stick(s.deck, client.entity, client.last_input);
+		}
 		// Reported even before any input arrives, so the client starts predicting from the exact state.
 		client.last_applied_tick = tick;
 		const int slot = int(tick % HISTORY_TICKS);
@@ -1656,18 +1816,15 @@ void PlanetNetServer::_step() {
 		if (!e.npc || e.mirror) {
 			continue;
 		}
-		walker.body_feet.clear();
-		walker.body_radii.clear();
-		for (uint32_t k = 0; k < solid_ids.size(); ++k) {
-			if (solid_ids[k] != E.key && solid_feet[k].distance_squared_to(e.state.position) < 100.0) {
-				walker.body_feet.push_back(solid_feet[k]);
-				walker.body_radii.push_back(solid_radii[k]);
-			}
-		}
+		_gather_decks(e.state, E.key);
+		_add_bodies(solids, e, E.key);
 		store_walker_state(e, walker.step(walker_state(e), e.npc_input, dt));
+		if (e.walk.deck != 0 && (e.walk.flags & FLAG_HELM)) {
+			_take_stick(e.walk.deck, E.key, e.npc_input);
+		}
 	}
-	walker.body_feet.clear();
-	walker.body_radii.clear();
+	walker.clear_bodies();
+	_follow_decks();
 	_resolve_swings();
 	_fly_bullets(dt);
 	for (KeyValue<uint64_t, Entity> &E : entities) {
@@ -1688,6 +1845,456 @@ void PlanetNetServer::_step() {
 				_send_snapshot(C.key, C.value);
 			}
 		}
+	}
+}
+
+void PlanetNetServer::_find_decks() {
+	deck_ids.clear();
+	if (float_types.is_empty()) {
+		return;
+	}
+	for (const KeyValue<uint64_t, Entity> &E : entities) {
+		const FloatShape *shape = float_types.getptr(int(E.value.state.type));
+		if (shape != nullptr && shape->deck) {
+			deck_ids.push_back(E.key);
+		}
+	}
+}
+
+void PlanetNetServer::_push_deck(uint64_t p_id, const Entity &p_deck, const FloatShape &p_shape, uint64_t p_self) {
+	Walker::Deck d;
+	d.id = p_id;
+	d.xf = p_shape.deck_xf(p_deck.state.position, p_deck.state.rotation);
+	d.velocity = p_deck.state.velocity;
+	d.half_x = p_shape.half_x;
+	d.half_z = p_shape.half_z;
+	d.helm = p_shape.ship ? p_shape.helm : Vector3(0.0, 0.0, p_shape.half_z - 0.45);
+	d.space = p_shape.space;
+	d.mask = p_shape.mask;
+	d.bounds = p_shape.bounds;
+	if (p_deck.was_tick == tick && tick != 0) {
+		d.was = p_shape.deck_xf(p_deck.was_position, p_deck.was_rotation);
+	} else {
+		const Vector3 turning = p_shape.ship ? d.xf.basis.xform(p_deck.whirl) : walker.up_at(p_deck.state.position) * p_deck.spin;
+		Walker::deck_was(d, turning, 1.0 / TICK_HZ);
+	}
+	const bool held = p_deck.stick_until >= tick;
+	d.taken = held && p_deck.helmsman != p_self;
+	walker.decks.push_back(d);
+}
+
+// The decks near a walker about to be stepped. Another server's (a mirror) is stepped here too, from its last word.
+void PlanetNetServer::_gather_decks(const EntityState &p_near, uint64_t p_self) {
+	walker.decks.clear();
+	Entity *self = entities.getptr(p_self);
+	bool there = false;
+	for (const uint64_t id : deck_ids) {
+		const Entity *f = entities.getptr(id);
+		const FloatShape *shape = f != nullptr ? float_types.getptr(int(f->state.type)) : nullptr;
+		if (shape == nullptr) {
+			continue;
+		}
+		const bool mine = self != nullptr && self->walk.deck == id;
+		const double near = shape->ship ? shape->reach + 12.0 : 12.0;
+		if (!mine && f->state.position.distance_squared_to(p_near.position) > near * near) {
+			continue;
+		}
+		_push_deck(id, *f, *shape, p_self);
+		there = there || mine;
+	}
+	if (self != nullptr && (there || self->walk.deck == 0)) {
+		self->deck_gone = 0;
+	} else if (self != nullptr && ++self->deck_gone > DECK_WAIT) {
+		// Gone from under it: where it was, in the world, and falling.
+		self->deck_gone = 0;
+		self->walk.deck = 0;
+		self->walk.flags &= ~FLAG_HELM;
+		self->walk.mode = MODE_AIR;
+		self->walk.reference = Vector3();
+	}
+}
+
+void PlanetNetServer::_add_bodies(const LocalVector<Solid> &p_solids, const Entity &p_who, uint64_t p_self) {
+	walker.clear_bodies();
+	for (const Solid &solid : p_solids) {
+		if (solid.id != p_self && (solid.feet.distance_squared_to(p_who.state.position) < 100.0 || (solid.deck != 0 && solid.deck == p_who.walk.deck))) {
+			walker.add_body(solid.feet, solid.radius, solid.deck, solid.berth);
+		}
+	}
+}
+
+// Whoever steers, and how: what the next tick of the vessel goes by.
+void PlanetNetServer::_take_stick(uint64_t p_deck, uint64_t p_helmsman, const WalkerInput &p_input) {
+	Entity *v = entities.getptr(p_deck);
+	if (v != nullptr) {
+		v->helmsman = p_helmsman;
+		v->stick = helm_stick(p_input);
+		v->twist = helm_turn(p_input);
+		v->keys = helm_keys(p_input);
+		v->stick_until = tick + STICK_TICKS;
+	}
+}
+
+// Those aboard whom nobody steps here -- another server's, a player waiting for its client -- go with what they stand on.
+void PlanetNetServer::_follow_decks() {
+	if (deck_ids.is_empty()) {
+		return;
+	}
+	for (KeyValue<uint64_t, Entity> &E : entities) {
+		Entity &e = E.value;
+		if (e.walk.deck == 0 || !(e.mirror || !e.await_key.is_empty())) {
+			continue;
+		}
+		const Entity *d = entities.getptr(e.walk.deck);
+		const FloatShape *shape = d != nullptr ? float_types.getptr(int(d->state.type)) : nullptr;
+		if (shape != nullptr) {
+			const Transform3D xf = shape->deck_xf(d->state.position, d->state.rotation);
+			e.state.position = xf.xform(e.walk.berth);
+			e.state.velocity = d->state.velocity + xf.basis.xform(e.walk.drift);
+		}
+	}
+}
+
+Vessel PlanetNetServer::_vessel_of(uint64_t p_id, const Entity &p_entity) {
+	Vessel v;
+	v.id = p_id;
+	v.type = p_entity.state.type;
+	v.position = p_entity.state.position;
+	v.rotation = p_entity.state.rotation;
+	v.velocity = p_entity.state.velocity;
+	v.spin = p_entity.spin;
+	v.whirl = p_entity.whirl;
+	v.level = p_entity.level;
+	v.still = p_entity.still;
+	v.sea = p_entity.walk.sea;
+	v.helmsman = p_entity.helmsman;
+	v.stick = p_entity.stick;
+	v.twist = p_entity.twist;
+	v.throttle = p_entity.throttle;
+	v.keys = p_entity.keys;
+	v.locked = p_entity.locked;
+	v.key_was = p_entity.key_was;
+	v.left = p_entity.left;
+	v.kept = p_entity.kept;
+	v.kept_twist = p_entity.kept_twist;
+	v.stick_until = p_entity.stick_until;
+	return v;
+}
+
+void PlanetNetServer::_store_vessel(Entity &r_entity, const Vessel &p_vessel) {
+	r_entity.state.position = p_vessel.position;
+	r_entity.state.rotation = p_vessel.rotation;
+	r_entity.state.velocity = p_vessel.velocity;
+	r_entity.spin = p_vessel.spin;
+	r_entity.whirl = p_vessel.whirl;
+	r_entity.level = p_vessel.level;
+	r_entity.still = p_vessel.still;
+	r_entity.helmsman = p_vessel.helmsman;
+	r_entity.stick = p_vessel.stick;
+	r_entity.twist = p_vessel.twist;
+	r_entity.throttle = p_vessel.throttle;
+	r_entity.keys = p_vessel.keys;
+	r_entity.locked = p_vessel.locked;
+	r_entity.key_was = p_vessel.key_was;
+	r_entity.left = p_vessel.left;
+	r_entity.kept = p_vessel.kept;
+	r_entity.kept_twist = p_vessel.kept_twist;
+	r_entity.stick_until = p_vessel.stick_until;
+	r_entity.knock = p_vessel.knock;
+}
+
+Dictionary PlanetNetServer::get_vessel(int64_t p_id) const {
+	const Entity *e = entities.getptr(uint64_t(p_id));
+	if (e == nullptr || !float_types.has(int(e->state.type))) {
+		return Dictionary();
+	}
+	Dictionary d;
+	const bool held = e->stick_until >= tick;
+	d["helmsman"] = held ? int64_t(e->helmsman) : int64_t(0);
+	d["stick"] = held ? e->stick : Vector3();
+	d["turn"] = held ? e->twist : Vector3();
+	d["velocity"] = e->state.velocity;
+	d["spin"] = float_types[int(e->state.type)].ship ? double(e->whirl.y) : e->spin;
+	d["whirl"] = e->whirl;
+	d["throttle"] = e->throttle;
+	d["locked"] = e->locked != 0;
+	d["knock"] = e->knock;
+	return d;
+}
+
+void PlanetNetServer::put_aboard(int64_t p_id, int64_t p_vessel, const Vector3 &p_berth) {
+	Entity *e = entities.getptr(uint64_t(p_id));
+	const Entity *v = entities.getptr(uint64_t(p_vessel));
+	ERR_FAIL_NULL(e);
+	ERR_FAIL_NULL(v);
+	const FloatShape *shape = float_types.getptr(int(v->state.type));
+	ERR_FAIL_COND(shape == nullptr || !shape->deck);
+	const Transform3D xf = shape->deck_xf(v->state.position, v->state.rotation);
+	WalkerState s = walker_state(*e);
+	s.deck = uint64_t(p_vessel);
+	s.berth = p_berth;
+	s.drift = Vector3();
+	s.mode = MODE_GROUND;
+	s.normal = Vector3();
+	s.dash = 0;
+	s.reference = Vector3(0, 0, -1);
+	s.position = xf.xform(p_berth);
+	s.velocity = v->state.velocity;
+	store_walker_state(*e, s);
+}
+
+void PlanetNetServer::set_float_stick(int64_t p_id, const Vector2 &p_stick) {
+	Entity *e = entities.getptr(uint64_t(p_id));
+	if (e == nullptr) {
+		return;
+	}
+	// Whoever stands at its helm here, a mirror of another server's: named, or they would take it that someone else has it.
+	e->helmsman = 0;
+	for (const KeyValue<uint64_t, Entity> &E : entities) {
+		if (E.value.walk.deck == uint64_t(p_id) && (E.value.walk.flags & FLAG_HELM)) {
+			e->helmsman = E.key;
+		}
+	}
+	e->stick = Vector3(p_stick.x, p_stick.y, 0.0);
+	e->twist = Vector3();
+	e->stick_until = tick + uint32_t(TICK_HZ / 2);
+}
+
+PackedInt64Array PlanetNetServer::get_deck_riders(int64_t p_id) const {
+	PackedInt64Array out;
+	for (const KeyValue<uint64_t, Entity> &E : entities) {
+		if (E.value.walk.deck == uint64_t(p_id)) {
+			out.push_back(int64_t(E.key));
+		}
+	}
+	return out;
+}
+
+// What walkers and the others push into a float this tick (Entity::shove): a log given way before a body, two of them
+// kept apart.
+void PlanetNetServer::_shove_floats(double p_dt) {
+	struct Body {
+		Entity *e = nullptr;
+		const FloatShape *shape = nullptr;
+		Basis turn;
+	};
+	LocalVector<Body> awake;
+	for (KeyValue<uint64_t, Entity> &E : entities) {
+		const FloatShape *shape = float_types.getptr(int(E.value.state.type));
+		if (shape == nullptr) {
+			continue;
+		}
+		Body b;
+		b.e = &E.value;
+		b.shape = shape;
+		b.turn = Basis(E.value.state.rotation);
+		awake.push_back(b);
+	}
+	for (Body &a : awake) {
+		if (a.e->mirror || !a.shape->rolls) {
+			continue;
+		}
+		const Vector3 up = walker.up_at(a.e->state.position);
+		for (const KeyValue<uint64_t, Entity> &W : entities) {
+			const Entity &who = W.value;
+			if (!has_walker(who) || (who.walk.flags & FLAG_NOCLIP) || who.walk.deck != 0 ||
+					who.state.position.distance_squared_to(a.e->state.position) > 36.0) {
+				continue;
+			}
+			// The nearest of its middle line to the body.
+			const Vector3 rel = who.state.position - a.e->state.position;
+			const double high = rel.dot(up);
+			if (high > 0.6 || high < -2.0) {
+				continue;
+			}
+			const Vector3 axis = a.turn.get_column(2);
+			const double along = CLAMP(rel.dot(axis), -a.shape->half_z, a.shape->half_z);
+			Vector3 off = axis * along - rel;
+			off -= up * off.dot(up);
+			const double reach = a.shape->circle + 0.4;
+			const double dist = off.length();
+			if (dist >= reach) {
+				continue;
+			}
+			const Vector3 way = dist > 1e-4 ? off / dist : a.turn.get_column(0);
+			// Up to the body's own speed, and out of it.
+			const double wanted = MAX(who.state.velocity.dot(way), 0.0) + (reach - dist) * 4.0;
+			const double given = MAX(0.0, wanted - a.e->state.velocity.dot(way)) * MIN(12.0 * p_dt, 1.0);
+			a.e->shove += way * given;
+			a.e->spin += up.dot((axis * along).cross(way)) * given / MAX(a.shape->half_z * a.shape->half_z, 0.25);
+			a.e->still = 0;
+		}
+	}
+	for (uint32_t i = 0; i < awake.size(); ++i) {
+		for (uint32_t j = i + 1; j < awake.size(); ++j) {
+			Body &a = awake[i];
+			Body &b = awake[j];
+			const double near = a.shape->half_z + b.shape->half_z + 2.0;
+			if ((a.e->mirror && b.e->mirror) || (a.e->still >= FloatBody::ASLEEP && b.e->still >= FloatBody::ASLEEP) ||
+					a.e->state.position.distance_squared_to(b.e->state.position) > near * near) {
+				continue;
+			}
+			// The two circles deepest into each other.
+			const double touch = a.shape->circle + b.shape->circle;
+			double deepest = 0.0;
+			Vector3 way;
+			Vector3 arm_a;
+			Vector3 arm_b;
+			const Vector3 up = walker.up_at(a.e->state.position);
+			for (int p = 0; p < a.shape->circles; ++p) {
+				const Vector3 ra = a.turn.xform(a.shape->circle_centre(p));
+				for (int q = 0; q < b.shape->circles; ++q) {
+					const Vector3 rb = b.turn.xform(b.shape->circle_centre(q));
+					Vector3 d = (b.e->state.position + rb) - (a.e->state.position + ra);
+					if (Math::abs(d.dot(up)) > 1.0) {
+						continue;
+					}
+					d -= up * d.dot(up);
+					const double into = touch - d.length();
+					if (into > deepest) {
+						deepest = into;
+						way = d.length_squared() > 1e-8 ? d.normalized() : a.turn.get_column(0);
+						arm_a = ra;
+						arm_b = rb;
+					}
+				}
+			}
+			if (deepest <= 0.0) {
+				continue;
+			}
+			const double closing = MAX(0.0, (a.e->state.velocity - b.e->state.velocity).dot(way));
+			const double part = MIN(closing * 0.7 + deepest * 2.5, 3.0) * MIN(14.0 * p_dt, 1.0);
+			const double total = a.shape->mass + b.shape->mass;
+			const double share_a = b.e->mirror ? 1.0 : (a.e->mirror ? 0.0 : b.shape->mass / total);
+			const double share_b = 1.0 - share_a;
+			a.e->shove -= way * (part * share_a);
+			b.e->shove += way * (part * share_b);
+			a.e->spin -= up.dot(arm_a.cross(way)) * part * share_a / MAX(a.shape->half_z * a.shape->half_z, 0.25);
+			b.e->spin += up.dot(arm_b.cross(way)) * part * share_b / MAX(b.shape->half_z * b.shape->half_z, 0.25);
+			a.e->still = 0;
+			b.e->still = 0;
+		}
+	}
+}
+
+void PlanetNetServer::_step_floats(double p_dt) {
+	_shove_floats(p_dt);
+	LocalVector<Vessel> stepped;
+	HashSet<uint64_t> manned;
+	for (const KeyValue<uint64_t, Entity> &E : entities) {
+		if (E.value.walk.deck != 0) {
+			manned.insert(E.value.walk.deck);
+		}
+	}
+	for (KeyValue<uint64_t, Entity> &E : entities) {
+		Entity &e = E.value;
+		const FloatShape *shape = float_types.getptr(int(e.state.type));
+		if (shape == nullptr) {
+			continue;
+		}
+		const bool held = e.stick_until >= tick;
+		if (!held) {
+			e.helmsman = 0;
+		}
+		if (e.mirror && !shape->deck) {
+			continue;
+		}
+		e.state.pose = held ? 1 : 0;
+		bool near = false;
+		for (const KeyValue<int, Client> &C : clients) {
+			const Entity *who = C.value.entity != 0 ? entities.getptr(C.value.entity) : nullptr;
+			if (who != nullptr && who->state.position.distance_squared_to(e.state.position) < FLOAT_AWAKE * FLOAT_AWAKE) {
+				near = true;
+				break;
+			}
+		}
+		if (shape->ship) {
+			// Set going and left by everyone, it stops: it would be gone for good. (Not at once: its crew may be on their way
+			// here from another server.)
+			e.empty = manned.has(E.key) ? 0 : e.empty + 1;
+			// On its way with nobody by, it still comes to a stop as it would.
+			if (!near && !held && e.throttle == 0.0 && !e.locked && e.state.velocity.length_squared() < 1e-4 && e.whirl.length_squared() < 1e-6 && e.shove == Vector3()) {
+				e.state.velocity = Vector3();
+				continue;
+			}
+		} else {
+			const bool lies = e.still >= FloatBody::ASLEEP && !held && e.shove == Vector3();
+			if (!near || (lies && tick % TICK_HZ != uint32_t(E.key % TICK_HZ))) {
+				// Nobody to see it, or lying still ashore: looked at once a second, should the ground go or the sea come.
+				e.state.velocity = Vector3();
+				e.level = NAN;
+				continue;
+			}
+			if (lies) {
+				e.still = FloatBody::ASLEEP - 1;
+			}
+		}
+		Vessel v = _vessel_of(E.key, e);
+		v.velocity += e.shove;
+		e.shove = Vector3();
+		if (shape->ship && e.empty > LEFT_TICKS) {
+			ShipBody::let_go(v);
+		}
+		stepped.push_back(v);
+	}
+	step_vessels(stepped, float_types, walker, tick, p_dt);
+	for (const Vessel &v : stepped) {
+		Entity *e = entities.getptr(v.id);
+		if (e != nullptr) {
+			e->was_position = e->state.position;
+			e->was_rotation = e->state.rotation;
+			e->was_tick = tick;
+			_store_vessel(*e, v);
+		}
+	}
+}
+
+// Vessels just handed here, from the tick they left on to now, steered by whoever is at each one's helm on the inputs
+// its client has sent here meanwhile: the steps they would have taken had they stayed (planet-demo docs/SHIPS.md).
+void PlanetNetServer::_catch_up_vessels(const LocalVector<uint64_t> &p_ids, uint32_t p_from) {
+	const double dt = 1.0 / TICK_HZ;
+	LocalVector<Vessel> all;
+	HashMap<uint64_t, const Client *> pilots;
+	for (const uint64_t id : p_ids) {
+		const Entity *e = entities.getptr(id);
+		if (e == nullptr) {
+			continue;
+		}
+		all.push_back(_vessel_of(id, *e));
+		const Entity *who = e->helmsman != 0 ? entities.getptr(e->helmsman) : nullptr;
+		if (who == nullptr || who->walk.deck != id || !(who->walk.flags & FLAG_HELM)) {
+			continue;
+		}
+		for (const KeyValue<int, Client> &C : clients) {
+			if (C.value.entity == e->helmsman || (C.value.entity == 0 && !who->await_key.is_empty() && C.value.player_key == who->await_key)) {
+				pilots[id] = &C.value;
+				break;
+			}
+		}
+	}
+	const uint32_t water_tick = walker.water.tick;
+	for (uint32_t k = MAX(p_from, tick > CARRY_MAX_TICKS ? tick - CARRY_MAX_TICKS : 0u) + 1; k <= tick; ++k) {
+		walker.water.tick = k;
+		step_vessels(all, float_types, walker, k, dt);
+		for (Vessel &v : all) {
+			const Client *const *pilot = pilots.getptr(v.id);
+			if (pilot == nullptr) {
+				continue;
+			}
+			const WalkerInput *in = (*pilot)->inputs.getptr(k);
+			if (in != nullptr) {
+				v.stick = helm_stick(*in);
+				v.twist = helm_turn(*in);
+				v.keys = helm_keys(*in);
+			}
+			const Entity *e = entities.getptr(v.id);
+			v.helmsman = e->helmsman;
+			v.stick_until = k + STICK_TICKS;
+		}
+	}
+	walker.water.tick = water_tick;
+	for (const Vessel &v : all) {
+		_store_vessel(entities[v.id], v);
 	}
 }
 
@@ -1837,6 +2444,24 @@ void PlanetNetServer::_send_snapshot(int p_peer, Client &r_client) {
 		write_walk(w, self->walk);
 		w.u8(r_client.teleports);
 	}
+	// The vessels near it, exactly: it predicts them (planet-demo docs/SHIPS.md). The one it is aboard first.
+	LocalVector<Candidate> vessels;
+	for (const uint64_t id : deck_ids) {
+		const double far = entities[id].state.position.distance_to(centre);
+		if (id == self->walk.deck || far < VESSEL_NEAR - (r_client.vessels.has(id) ? 0.0 : 50.0)) {
+			Candidate c;
+			c.id = id;
+			c.priority = id == self->walk.deck ? 1.0 : -far;
+			vessels.push_back(c);
+		}
+	}
+	vessels.sort();
+	r_client.vessels.clear();
+	w.u8(uint8_t(MIN(int(vessels.size()), VESSELS_SENT)));
+	for (int i = 0; i < int(vessels.size()) && i < VESSELS_SENT; ++i) {
+		write_vessel(w, _vessel_of(vessels[i].id, entities[vessels[i].id]));
+		r_client.vessels.push_back(vessels[i].id);
+	}
 	const uint32_t count_at = w.size();
 	w.u16(0);
 	const uint32_t removal_bytes = 2 + 2 * rec.removals.size();
@@ -1844,7 +2469,17 @@ void PlanetNetServer::_send_snapshot(int p_peer, Client &r_client) {
 	uint16_t written = 0;
 	for (const Candidate &c : candidates) {
 		View &view = r_client.views[c.id];
-		const Wire now = Wire::encode(entities[c.id].state, regions);
+		const Entity &e = entities[c.id];
+		EntityState told = e.state;
+		if (e.walk.deck != 0 && r_client.vessels.has(e.walk.deck)) {
+			// Aboard one it predicts: where on it.
+			const Entity *d = entities.getptr(e.walk.deck);
+			told.frame = e.walk.deck;
+			told.position = e.walk.berth;
+			told.velocity = e.walk.drift;
+			told.rotation = d->state.rotation.inverse() * e.state.rotation;
+		}
+		const Wire now = Wire::encode(told, regions);
 		const bool usable = delta_enabled && view.has_baseline && tick - view.baseline_tick <= MAX_BASELINE_AGE;
 		const uint32_t before = w.size();
 		if (!w.record(view.handle, c.id, now, usable ? &view.baseline : nullptr, uint8_t(usable ? tick - view.baseline_tick : 0))) {
@@ -2614,6 +3249,24 @@ void PlanetNetServer::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("set_space", "space"), &PlanetNetServer::set_space);
 	ClassDB::bind_method(D_METHOD("get_space"), &PlanetNetServer::get_space);
 	ClassDB::bind_method(D_METHOD("set_use_terrain", "use"), &PlanetNetServer::set_use_terrain);
+	ClassDB::bind_method(D_METHOD("set_water", "on"), &PlanetNetServer::set_water);
+	ClassDB::bind_method(D_METHOD("get_water"), &PlanetNetServer::get_water);
+	ClassDB::bind_method(D_METHOD("set_sky_shift", "offset", "from_tick", "before"), &PlanetNetServer::set_sky_shift);
+	ClassDB::bind_method(D_METHOD("set_entity_sea", "id", "rough"), &PlanetNetServer::set_entity_sea);
+	ClassDB::bind_method(D_METHOD("water_over", "point", "rough"), &PlanetNetServer::water_over);
+	ClassDB::bind_method(D_METHOD("water_column", "point", "rough"), &PlanetNetServer::water_column);
+	ClassDB::bind_method(D_METHOD("set_float_type", "type", "shape"), &PlanetNetServer::set_float_type);
+	ClassDB::bind_method(D_METHOD("set_float_stick", "id", "stick"), &PlanetNetServer::set_float_stick);
+	ClassDB::bind_method(D_METHOD("shove_float", "id", "velocity"), &PlanetNetServer::shove_float);
+	ClassDB::bind_method(D_METHOD("get_entity_type", "id"), &PlanetNetServer::get_entity_type);
+	ClassDB::bind_method(D_METHOD("get_entity_rotation", "id"), &PlanetNetServer::get_entity_rotation);
+	ClassDB::bind_method(D_METHOD("get_entity_deck", "id"), &PlanetNetServer::get_entity_deck);
+	ClassDB::bind_method(D_METHOD("is_entity_helm", "id"), &PlanetNetServer::is_entity_helm);
+	ClassDB::bind_method(D_METHOD("get_entity_stick", "id"), &PlanetNetServer::get_entity_stick);
+	ClassDB::bind_method(D_METHOD("get_deck_riders", "id"), &PlanetNetServer::get_deck_riders);
+	ClassDB::bind_method(D_METHOD("get_entity_berth", "id"), &PlanetNetServer::get_entity_berth);
+	ClassDB::bind_method(D_METHOD("put_aboard", "id", "vessel", "berth"), &PlanetNetServer::put_aboard);
+	ClassDB::bind_method(D_METHOD("get_vessel", "id"), &PlanetNetServer::get_vessel);
 	ClassDB::bind_method(D_METHOD("get_use_terrain"), &PlanetNetServer::get_use_terrain);
 	ClassDB::bind_method(D_METHOD("set_uniform_down", "down"), &PlanetNetServer::set_uniform_down);
 	ClassDB::bind_method(D_METHOD("set_gravity", "metres_per_second_squared"), &PlanetNetServer::set_gravity);
@@ -2640,7 +3293,7 @@ void PlanetNetServer::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("get_entity_combat", "id"), &PlanetNetServer::get_entity_combat);
 	ClassDB::bind_method(D_METHOD("set_entity_loadout", "id", "moves"), &PlanetNetServer::set_entity_loadout);
 	ClassDB::bind_method(D_METHOD("set_entity_weapon", "id", "weapon", "rounds", "stowed"), &PlanetNetServer::set_entity_weapon, DEFVAL(false));
-	ClassDB::bind_method(D_METHOD("set_bend", "ground_radius", "radius", "sea_radius", "fade_start", "fade_end"), &PlanetNetServer::set_bend);
+	ClassDB::bind_method(D_METHOD("set_bend", "ground_radius", "radius", "sea_radius", "fade_start", "fade_end", "relief_start", "relief_end"), &PlanetNetServer::set_bend, DEFVAL(0.0), DEFVAL(0.0));
 	ClassDB::bind_method(D_METHOD("shot_path", "from", "through", "range"), &PlanetNetServer::shot_path);
 	ClassDB::bind_method(D_METHOD("get_bend"), &PlanetNetServer::get_bend);
 	ClassDB::bind_method(D_METHOD("set_shot_obstacles", "obstacles"), &PlanetNetServer::set_shot_obstacles);

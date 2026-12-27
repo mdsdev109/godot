@@ -60,7 +60,7 @@ constexpr int CHANNEL_STATE = 1;
 constexpr int CHANNEL_WORLD = 2;
 constexpr int CHANNEL_COUNT = 3;
 
-constexpr uint16_t PROTOCOL_VERSION = 29; // 29: a gun stowed on the back (FLAG_STOWED; the aim word's 1)
+constexpr uint16_t PROTOCOL_VERSION = 36; // 36: a shot goes where its shooter saw it aimed, aboard or not, and is told of with its way; 34: a ship keeps the speed it is set to, and its controls can be locked; 33: it turns about all three of its axes; 31: the sea carries what is in it, guns are used in it (the same wire, another walker)
 
 enum MessageType : uint8_t {
 	MSG_HELLO = 1, // client -> server: u16 version, u8 flags (HelloFlags), u16 n, n bytes of player key
@@ -69,7 +69,7 @@ enum MessageType : uint8_t {
 	//              u32 regions per face edge, f64 walk speed, u64 the move table's hash (a client whose
 	//              table differs leaves: it would mispredict every move), u64 space (0 the planet, else a
 	//              zone: docs/SERVER_MESH.md), u8 terrain under the walker, f64 x3 uniform down (zero:
-	//              toward the planet's centre), u8 carried: 1 if your player was handed here from another
+	//              toward the planet's centre), f64 gravity, u8 whether there is water to swim in, u8 carried: 1 if your player was handed here from another
 	//              zone, then f64 x12 the carry (basis rows, origin) from that zone's frame into this one's
 	MSG_PING, // client -> server: f64 client clock (s)
 	MSG_PONG, // server -> client: f64 client clock echoed, f64 server time (ticks)
@@ -91,7 +91,8 @@ enum MessageType : uint8_t {
 	//          (WalkerAction), u16 damage, u16 health left, f64 x3 where the target was struck,
 	//          u8 the reaction move it caused (0: none -- its poise took it)
 	MSG_CAST, // server -> client, control: u64 caster, u8 move, f64 x3 where it lands, u32 tick it started,
-	//           f64 x3 where it stopped, f32 speed. An aimed move (SHAPE_AREA) begun, for drawing its area through
+	//           f64 x3 where it stopped, f32 speed, f32 x3 the way it went from the
+	//           muzzle as its shooter saw it (a shot's). An aimed move (SHAPE_AREA) begun, for drawing its area through
 	//           the windup (stopped: where it lands; speed 0); or a shot fired (SHAPE_SHOT), the point it was aimed
 	//           through and the first surface or body on its path, as the server judged it -- for drawing it, its
 	//           shooter's too. With a speed, it has not stopped: it is a bullet in flight from `stopped`, at that
@@ -111,7 +112,7 @@ enum MessageType : uint8_t {
 	//              frame: its inputs from this tick on are chosen in the new frame; those before, in the old
 	//              (the server turns them by the carry, as the client does replaying them).
 	MSG_SHOT_END, // server -> client, control: u64 shooter, u32 tick it was fired, f64 x3 where it stopped, u64 what it
-	//               struck (0 nothing). A bullet in flight (MSG_CAST with a speed) has landed. To every client.
+	//               struck (0 nothing), u32 the tick it did. A bullet in flight (MSG_CAST with a speed) has landed. To every client.
 };
 
 constexpr uint32_t MAX_DATA = 16u << 20; // bytes of one MSG_DATA
@@ -145,7 +146,9 @@ constexpr uint32_t MAX_BASELINE_AGE = 60;
 struct EntityState {
 	uint64_t id = 0;
 	uint16_t type = 0;
-	// The frame the position is in. 0 is the planet's body-fixed frame; ships will be frames later.
+	// The frame the position, the rotation and the velocity are in, on the wire: 0 the world's, else a vessel's, by its
+	// entity (planet-demo docs/SHIPS.md) -- somebody aboard, where they stand on it. A server holds everything in the
+	// world's, and a rider's place aboard in its walker (WalkerState::berth).
 	uint64_t frame = 0;
 	Vector3 position;
 	Quaternion rotation;
@@ -288,8 +291,9 @@ struct Wire {
 		Wire w;
 		w.type = p_state.type;
 		w.frame = p_state.frame;
-		w.region = p_regions.key_of(p_state.position);
-		const Vector3 d = p_state.position - p_regions.centre(w.region);
+		// In a frame, the position is that frame's already: metres from its origin.
+		w.region = w.frame != 0 ? 0 : p_regions.key_of(p_state.position);
+		const Vector3 d = w.frame != 0 ? p_state.position : p_state.position - p_regions.centre(w.region);
 		w.offset[0] = float(d.x);
 		w.offset[1] = float(d.y);
 		w.offset[2] = float(d.z);
@@ -308,7 +312,10 @@ struct Wire {
 		s.id = p_id;
 		s.type = type;
 		s.frame = frame;
-		s.position = p_regions.centre(region) + Vector3(offset[0], offset[1], offset[2]);
+		s.position = Vector3(offset[0], offset[1], offset[2]);
+		if (frame == 0) {
+			s.position = p_regions.centre(region) + s.position;
+		}
 		s.rotation = unpack_rotation(rotation);
 		s.velocity = Vector3(Math::half_to_float(velocity[0]), Math::half_to_float(velocity[1]), Math::half_to_float(velocity[2]));
 		s.pose = pose;

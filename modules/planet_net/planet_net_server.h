@@ -40,6 +40,7 @@
 
 #include "planet_net_link.h"
 #include "planet_net_protocol.h"
+#include "planet_vessel.h"
 #include "planet_net_walker.h"
 
 #include "core/object/ref_counted.h"
@@ -144,6 +145,8 @@ private:
 		// Connected ahead of a switch from another server (docs/SERVER_MESH.md): welcomed with no entity,
 		// its inputs kept, until its player is handed here (import_entities) and bound to it.
 		bool standby = false;
+		// The vessels it was sent exactly in its last snapshot (_send_snapshot): it predicts these.
+		LocalVector<uint64_t> vessels;
 	};
 
 	struct Entity {
@@ -184,6 +187,9 @@ private:
 		uint8_t awareness = 0;
 		Vector3 history[HISTORY_TICKS];
 		uint32_t history_tick[HISTORY_TICKS] = {};
+		// What it stood on that moves, and where on it (0: nothing): what a blow on it is judged by (_target_at).
+		uint64_t history_deck[HISTORY_TICKS] = {};
+		Vector3 history_berth[HISTORY_TICKS];
 		// Another server's, shown here (docs/SERVER_MESH.md): never stepped, struck or saved -- its owner
 		// sends its state (import_entities with mirror), and a blow on it is the owner's to judge
 		// (mirror_struck).
@@ -193,6 +199,33 @@ private:
 		String await_key;
 		// The tick its walker state is from, when it was handed here: stepped on to the present when bound.
 		uint32_t walk_tick = 0;
+		// Something that floats (float_types; planet_float.h), beyond its state: what its next tick needs of the
+		// last, and who is at its oar -- the player, or 0 for one on another server (set_float_stick) -- with the
+		// stick they hold, good until `stick_until`. `shove` is what has been pushed into it since.
+		double spin = 0.0;
+		Vector3 whirl; // a ship's, about its own axes
+		double level = NAN;
+		uint8_t still = 0;
+		uint64_t helmsman = 0;
+		Vector3 stick;
+		Vector3 twist; // how a ship is turned, the speed it is set to, and its controls locked (Vessel)
+		double throttle = 0.0;
+		uint8_t keys = 0;
+		uint8_t locked = 0;
+		uint8_t key_was = 0;
+		uint8_t left = 0;
+		Vector3 kept;
+		Vector3 kept_twist;
+		uint32_t empty = 0; // ticks a ship has had nobody aboard
+		uint32_t stick_until = 0;
+		double knock = 0.0; // m/s it met something at, its last tick
+		// Where a vessel was a tick before `was_tick`: what goes with whoever is aboard went from there.
+		Vector3 was_position;
+		Quaternion was_rotation;
+		uint32_t was_tick = 0;
+		Vector3 shove;
+		uint32_t mirror_tick = 0; // the tick a mirror's state is from
+		uint8_t deck_gone = 0; // ticks what this walker stood on has not been here
 	};
 
 	static bool has_walker(const Entity &p_entity) { return p_entity.state.type == ENTITY_TYPE_PLAYER || p_entity.npc; }
@@ -244,6 +277,37 @@ private:
 	void _handle(int p_peer, const LocalVector<uint8_t> &p_data);
 	void _acknowledge(Client &r_client, uint32_t p_seq);
 	void _step();
+	// What floats (planet-demo docs/SWIMMING.md): each kind's shape, its tick, and the decks near a walker about to
+	// be stepped (Walker::decks), `p_self` its own entity.
+	HashMap<int, PlanetNet::FloatShape> float_types;
+	static constexpr double FLOAT_AWAKE = 250.0; // m from a player it is moved within
+	void _step_floats(double p_dt);
+	static constexpr uint8_t DECK_WAIT = 30; // ticks a walker waits for a raft handed over apart from it
+	void _shove_floats(double p_dt);
+	void _gather_decks(const PlanetNet::EntityState &p_near, uint64_t p_self);
+	void _push_deck(uint64_t p_id, const Entity &p_deck, const PlanetNet::FloatShape &p_shape, uint64_t p_self);
+	// The entities with a deck, found once a tick.
+	LocalVector<uint64_t> deck_ids;
+	void _find_decks();
+	// The solid bodies as a tick starts, and those near one about to be stepped (Walker::add_body), after its decks.
+	struct Solid {
+		uint64_t id = 0;
+		Vector3 feet;
+		double radius = 0.0;
+		uint64_t deck = 0;
+		Vector3 berth;
+	};
+	void _add_bodies(const LocalVector<Solid> &p_solids, const Entity &p_who, uint64_t p_self);
+	static constexpr double VESSEL_NEAR = 450.0; // m a client is sent a vessel exactly within, and predicts it
+	static constexpr uint32_t LEFT_TICKS = 2 * PlanetNet::TICK_HZ; // after everyone has left it a ship is let go of (ShipBody::let_go)
+	static constexpr int VESSELS_SENT = 4;
+	static PlanetNet::Vessel _vessel_of(uint64_t p_id, const Entity &p_entity);
+	static void _store_vessel(Entity &r_entity, const PlanetNet::Vessel &p_vessel);
+	void _take_stick(uint64_t p_deck, uint64_t p_helmsman, const PlanetNet::WalkerInput &p_input);
+	void _follow_decks();
+	// Where a target was on an attacker's screen: its place in the world, and what it stood on with its place there.
+	Vector3 _target_at(uint64_t p_id, double p_tick, uint64_t &r_deck, Vector3 &r_berth) const;
+	void _catch_up_vessels(const LocalVector<uint64_t> &p_ids, uint32_t p_from);
 	void _interest_regions(const Vector3 &p_centre, HashSet<uint32_t> &r_regions) const;
 	void _send_snapshot(int p_peer, Client &r_client);
 	void _record_history(Entity &r_entity);
@@ -258,13 +322,17 @@ private:
 		bool head = false;
 		Vector3 point;
 		Vector3 feet;
+		uint64_t deck = 0; // the ship whose floor or wall it met
 	};
 	// What the game puts in a shot's way beside bodies and colliders (planet-demo docs/GATHERING.md): trees and
 	// boulders at any range, from its placement. Called once a shot with its whole path (PackedVector3Array);
 	// answers {point, id} for the first along it, or {}. The shot ends there, and its `shot` reports the id.
 	Callable shot_obstacles;
-	bool _shot_obstacle(LocalVector<Vector3> &r_path, int64_t &r_id, Vector3 &r_point);
-	bool _shot_meets(const LocalVector<Vector3> &p_path, uint64_t p_shooter, uint16_t p_type, uint8_t p_team, double p_range, double p_at, ShotMeet &r_meet);
+	bool _shot_obstacle(PlanetNet::Walker::Line &r_line, int64_t &r_id, Vector3 &r_point);
+	// Along a shot's line as its shooter sees it (`p_bend`, aboard `p_aboard`), each thing where it is drawn to them. `p_times`: when
+	// a bullet in flight is at each point, s from this tick (before it: less than 0), what is aboard a ship going on with it
+	// meanwhile; null, all at once.
+	bool _shot_meets(const PlanetNet::Walker::Line &p_line, const PlanetNet::Bend &p_bend, const LocalVector<double> *p_times, uint64_t p_aboard, uint64_t p_shooter, uint16_t p_type, uint8_t p_team, double p_range, double p_at, ShotMeet &r_meet);
 	void _shot_done(uint64_t p_shooter, const PlanetNet::WalkerState &p_attack, uint32_t p_start, const Vector3 &p_from, const ShotMeet &p_meet, const Vector3 &p_end, bool p_flown, int64_t p_obstacle = -1, const Vector3 &p_obstacle_point = Vector3());
 	// Bullets in flight (Gun::speed, Gun::instant): the rest of a shot past its instant part, moved each tick.
 	struct Bullet {
@@ -274,10 +342,12 @@ private:
 		uint8_t team = 0;
 		uint32_t start = 0; // the tick it was fired
 		Vector3 from;
-		LocalVector<Vector3> path; // true points, from where the instant part ended
-		LocalVector<double> along; // metres along it to each point
+		PlanetNet::Walker::Line line; // from where the instant part ended, as its shooter saw it when it was fired
+		PlanetNet::Bend bend;
+		LocalVector<double> along; // metres along it, as seen, to each point
 		double flown = 0.0; // metres along it so far
 		double speed = 0.0;
+		uint64_t aboard = 0; // what its shooter was aboard
 		int64_t obstacle = -1; // what the game put at its path's end (shot_obstacles), -1 none
 		Vector3 obstacle_point;
 	};
@@ -286,7 +356,7 @@ private:
 	double _shot_random();
 	uint64_t shot_rng = 0;
 	double shot_spread = 1.0;
-	void _send_cast(uint64_t p_caster, const Entity &p_entity, uint32_t p_start, const Vector3 *p_end = nullptr, float p_speed = 0.0f);
+	void _send_cast(uint64_t p_caster, const Entity &p_entity, uint32_t p_start, const Vector3 *p_end = nullptr, float p_speed = 0.0f, const Vector3 &p_way = Vector3());
 	void _send_health(const Entity &p_entity);
 	void _send_welcome(int p_peer, uint64_t p_entity, const Transform3D *p_carry = nullptr);
 	static PlanetNet::WalkerInput _input_for(const Client &p_client, uint32_t p_tick, const PlanetNet::WalkerInput &p_input);
@@ -487,6 +557,76 @@ public:
 	// and `entity_died` says so; what follows is the script's.
 	int64_t create_npc(int p_type, const Vector3 &p_position);
 	void set_entity_input(int64_t p_id, const Vector2 &p_move, float p_yaw, int p_buttons, int p_abilities, const Vector3 &p_aim);
+	// The sea (planet-demo docs/SWIMMING.md): whether walkers swim in it -- told to every client on its welcome -- the
+	// sky's time it keeps (SkyShift: the offset from the tick's time, from a tick on, and the one until then), and how
+	// rough it is round an entity, 0 to 1, as the weather has it there: said again now and then.
+	void set_water(bool p_on) { walker.water.on = p_on; }
+	bool get_water() const { return walker.water.on; }
+	void set_sky_shift(double p_offset, double p_from_tick, double p_before) {
+		walker.water.sky_offset = p_offset;
+		walker.water.sky_from = p_from_tick;
+		walker.water.sky_before = p_before;
+	}
+	void set_entity_sea(int64_t p_id, double p_rough) {
+		Entity *e = entities.getptr(uint64_t(p_id));
+		ERR_FAIL_NULL(e);
+		e->walk.sea_to = uint16_t(CLAMP(int(Math::round(p_rough * 1000.0)), 0, 1000));
+		if (!has_walker(*e)) {
+			e->walk.sea = e->walk.sea_to;
+		}
+	}
+	// How much water is over a point now, m (below 0: it is out of it), in a sea `rough`; -1e6 where there is none.
+	double water_over(const Vector3 &p_point, double p_rough) const { return walker.wet_at(p_point, p_rough, walker.water.now()).over; }
+	// How deep it is there, top to bed; 0 where there is none.
+	double water_column(const Vector3 &p_point, double p_rough) const { return walker.wet_at(p_point, p_rough, walker.water.now()).column; }
+	// Entities of this type float (planet_float.h; the shape's keys are FloatShape's): moved by the water from here
+	// on, never predicted. Clients must be given the same.
+	void set_float_type(int p_type, const Dictionary &p_shape) {
+		PlanetNet::FloatShape s;
+		ERR_FAIL_COND(!s.take(p_shape));
+		float_types[p_type] = s;
+	}
+	// Its oar held by a player another server runs, for a moment: said again while it is.
+	void set_float_stick(int64_t p_id, const Vector2 &p_stick);
+	void shove_float(int64_t p_id, const Vector3 &p_velocity) {
+		Entity *e = entities.getptr(uint64_t(p_id));
+		ERR_FAIL_NULL(e);
+		e->shove += p_velocity;
+		e->still = 0;
+	}
+	int get_entity_type(int64_t p_id) const {
+		const Entity *e = entities.getptr(uint64_t(p_id));
+		return e != nullptr ? int(e->state.type) : -1;
+	}
+	Quaternion get_entity_rotation(int64_t p_id) const {
+		const Entity *e = entities.getptr(uint64_t(p_id));
+		return e != nullptr ? e->state.rotation : Quaternion();
+	}
+	// What a player stands on that floats (0: nothing), whether it holds its oar, and everyone aboard one.
+	int64_t get_entity_deck(int64_t p_id) const {
+		const Entity *e = entities.getptr(uint64_t(p_id));
+		return e != nullptr ? int64_t(e->walk.deck) : 0;
+	}
+	bool is_entity_helm(int64_t p_id) const {
+		const Entity *e = entities.getptr(uint64_t(p_id));
+		return e != nullptr && e->walk.deck != 0 && (e->walk.flags & PlanetNet::FLAG_HELM);
+	}
+	Vector2 get_entity_stick(int64_t p_id) const {
+		const Entity *e = entities.getptr(uint64_t(p_id));
+		const Client *c = e != nullptr ? clients.getptr(e->owner_peer) : nullptr;
+		return c != nullptr ? c->last_input.move : Vector2();
+	}
+	// Where one stands on what it is aboard, in that one's frame.
+	Vector3 get_entity_berth(int64_t p_id) const {
+		const Entity *e = entities.getptr(uint64_t(p_id));
+		return e != nullptr ? e->walk.berth : Vector3();
+	}
+	// A player or an NPC put aboard a vessel, at a place on it.
+	void put_aboard(int64_t p_id, int64_t p_vessel, const Vector3 &p_berth);
+	// A vessel as it is: {helmsman, stick (right, ahead, up), turn, velocity, spin (about its up), whirl, throttle, locked, knock}, or {}.
+	Dictionary get_vessel(int64_t p_id) const;
+	PackedInt64Array get_deck_riders(int64_t p_id) const;
+
 	static constexpr int TEAM_PLAYERS = 1;
 	static constexpr int TEAM_ENEMIES = 2;
 	void set_entity_team(int64_t p_id, int p_team) {
@@ -616,8 +756,8 @@ public:
 	}
 	// The bend shots take on a planet drawn flattened (PlanetNet::Walker::bend_at; planet-demo docs/SHOOTER.md):
 	// the game's flattening, which clients draw with. ground_radius 0: straight.
-	void set_bend(double p_ground_radius, double p_radius, double p_sea_radius, double p_fade_start, double p_fade_end) {
-		walker.set_bend(p_ground_radius, p_radius, p_sea_radius, p_fade_start, p_fade_end);
+	void set_bend(double p_ground_radius, double p_radius, double p_sea_radius, double p_fade_start, double p_fade_end, double p_relief_start, double p_relief_end) {
+		walker.set_bend(p_ground_radius, p_radius, p_sea_radius, p_fade_start, p_fade_end, p_relief_start, p_relief_end);
 	}
 	PackedVector3Array shot_path(const Vector3 &p_from, const Vector3 &p_through, double p_range) const { return walker.shot_path_points(p_from, p_through, p_range); }
 	Dictionary get_bend() const { return walker.bend_info(); }
