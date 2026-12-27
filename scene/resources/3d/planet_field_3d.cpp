@@ -104,6 +104,50 @@ real_t PlanetField3D::get_gain() const {
 	return data.fbm.gain;
 }
 
+void PlanetField3D::set_cliff_shape(const PackedFloat32Array &p_shape) {
+	constexpr int COUNT = sizeof(PlanetCliff::Shape) / sizeof(double);
+	ERR_FAIL_COND_MSG(p_shape.size() != COUNT, "PlanetField3D::set_cliff_shape takes 24 numbers.");
+	PlanetCliff::Shape shape;
+	double *to = &shape.large;
+	for (int i = 0; i < COUNT; ++i) {
+		ERR_FAIL_COND_MSG(!Math::is_finite(p_shape[i]), "PlanetField3D::set_cliff_shape: a number is out of range.");
+		to[i] = p_shape[i];
+	}
+	ERR_FAIL_COND_MSG(shape.large < 4.0 || shape.middle < 4.0 || shape.small_ones < 2.0 || shape.cut_wide < 1.0 || shape.edge < 0.01 || shape.face < 0.5,
+			"PlanetField3D::set_cliff_shape: a number is out of range.");
+	PlanetCliff::shape = shape;
+}
+
+PackedFloat32Array PlanetField3D::get_cliff_shape() {
+	PackedFloat32Array out;
+	const double *from = &PlanetCliff::shape.large;
+	for (size_t i = 0; i < sizeof(PlanetCliff::Shape) / sizeof(double); ++i) {
+		out.push_back(from[i]);
+	}
+	return out;
+}
+
+PackedFloat32Array PlanetField3D::get_cliff_shares(const PackedVector3Array &p_dirs, double p_reach) const {
+	PackedFloat32Array out;
+	out.resize(p_dirs.size());
+	float *w = out.ptrw();
+	for (int64_t n = 0; n < p_dirs.size(); ++n) {
+		w[n] = 0.0f;
+		if (data.cliff_strength <= 0.0 || !data.use_biomes()) {
+			continue;
+		}
+		const Vector3 d = p_dirs[n].normalized();
+		const Vector3 e1 = d.cross(Math::abs(d.y) < 0.9 ? Vector3(0, 1, 0) : Vector3(1, 0, 0)).normalized();
+		const Vector3 e2 = d.cross(e1);
+		for (int k = 0; k < 9; ++k) {
+			const Vector3 at = (d + (e1 * double(k % 3 - 1) + e2 * double(k / 3 - 1)) * (p_reach / data.base_radius)).normalized();
+			double h, ground, slope;
+			w[n] = MAX(w[n], float(PlanetCliff::share_at(*data.macro_map, data.macro_height_scale, data.base_radius, at, data.cliff_strength, h, ground, slope)));
+		}
+	}
+	return out;
+}
+
 String PlanetField3D::get_noise_glsl() {
 	return String::utf8(g_planet_hash_noise_shader);
 }
@@ -637,6 +681,9 @@ void PlanetField3D::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("eval_radius", "unit_dir"), &PlanetField3D::eval_radius);
 	ClassDB::bind_method(D_METHOD("eval_noise_at", "position"), &PlanetField3D::eval_noise_at);
 	ClassDB::bind_static_method("PlanetField3D", D_METHOD("get_noise_glsl"), &PlanetField3D::get_noise_glsl);
+	ClassDB::bind_static_method("PlanetField3D", D_METHOD("set_cliff_shape", "shape"), &PlanetField3D::set_cliff_shape);
+	ClassDB::bind_static_method("PlanetField3D", D_METHOD("get_cliff_shape"), &PlanetField3D::get_cliff_shape);
+	ClassDB::bind_method(D_METHOD("get_cliff_shares", "directions", "reach"), &PlanetField3D::get_cliff_shares);
 	ClassDB::bind_method(D_METHOD("set_macro_map", "map"), &PlanetField3D::set_macro_map);
 	ClassDB::bind_method(D_METHOD("set_height_edits", "edits"), &PlanetField3D::set_height_edits);
 	ClassDB::bind_method(D_METHOD("get_height_edits"), &PlanetField3D::get_height_edits);

@@ -559,8 +559,8 @@ struct PlanetFieldData {
 			r_min_offset -= 8.0 * s * tier;
 		}
 		if (cliff_strength > 0.0) {
-			r_max_offset += cliff_strength * PlanetCliff::MAX_RISE;
-			r_min_offset -= cliff_strength * PlanetCliff::MAX_FALL;
+			r_max_offset += cliff_strength * PlanetCliff::max_rise();
+			r_min_offset -= cliff_strength * PlanetCliff::max_fall();
 		}
 	}
 
@@ -766,7 +766,7 @@ struct PlanetFieldData {
 		// A cliff's face is several times steeper than the map, over the plates' sides; they
 		// also come in with the map's slope, tens of metres of them. Checked, as the noise's constant is, by measurement.
 		if (cliff_strength > 0.0 && use_biomes()) {
-			result += cliff_strength * (60.0 + 20.0 * macro_height_scale * macro_map->max_height_gradient_per_metre(base_radius));
+			result += cliff_strength * PlanetCliff::max_slope(macro_height_scale * macro_map->max_height_gradient_per_metre(base_radius));
 		}
 		if (use_coast()) {
 			const double outline_slope = double(coast.noise_amplitude) * 2.24 * PERLIN_3D_LIPSCHITZ_PER_LATTICE_UNIT / double(coast.noise_period);
@@ -776,7 +776,7 @@ struct PlanetFieldData {
 		}
 		// Terraforming's slope adds on top of whatever the ground had (planet_height_edits.h).
 		if (height_edits) {
-			result += height_edits->max_gradient + cliff_strength * PlanetCliff::MAX_RISE * height_edits->max_clear_gradient;
+			result += height_edits->max_gradient + cliff_strength * PlanetCliff::max_rise() * height_edits->max_clear_gradient;
 		}
 		return result;
 	}
