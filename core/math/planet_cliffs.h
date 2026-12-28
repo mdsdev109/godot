@@ -59,7 +59,7 @@ struct Shape {
 	double face = 5.0; // Rise over run of their sides.
 	double stagger = 22.0; // m a large block's top is over or under the hill.
 	double bevel = 0.7; // How much of their corners is cut, 0 to 1.
-	double edge = 0.35; // m their edges are rounded.
+	double edge = 0.35; // m their edges are rounded, as they are lit;
 	double gap = 0.1; // How much smaller than their places they are.
 	double tilt = 0.2; // How far a top is tilted;
 	double tread = 0.3; // its slope, of the hill's.
@@ -82,6 +82,8 @@ inline constexpr double ARM = 40.0; // m: the ground's height and slope are of n
 inline constexpr double ARM_BETWEEN = 22.0; // and four between them.
 inline constexpr double DEEP = 1.0; // The cuts change up a side as if the rock went on into the hill: by its height, times this. More, and on a steep hill
 // they went out and in faster than the side does, in blades.
+inline constexpr double EDGE_SOLID = 0.3; // of that as they stand. All of it sank an edge a metre under the line it is drawn along: teeth.
+inline constexpr double TREAD_SLOPE = 0.5; // A top slopes as on a hill this steep at most: on steeper they were too steep to be anything but rock.
 inline constexpr double STAND_SLOPE = 1.2; // The small blocks stand out as on a hill this steep at most: on steeper they were pillars.
 inline constexpr double BACK = 0.45; // Of its size: how much farther a block goes on up the hill. A crack behind it left slivers of it standing as spikes.
 inline constexpr double STEEPEST_MAP = 4.0; // Rise over run of the steepest hill reckoned with below.
@@ -90,7 +92,7 @@ inline constexpr double STEEPEST_MAP = 4.0; // Rise over run of the steepest hil
 // the map at its own middle, up to its size away.
 inline double max_rise() {
 	const Shape &c = shape;
-	return c.large * (c.tread * STEEPEST_MAP + 1.42 * c.tilt + STEEPEST_MAP * (MAX(c.stand, 0.0) + MAX(-c.sunk, 0.0))) + c.stagger + 2.2 * c.cuts;
+	return c.large * (c.tread * TREAD_SLOPE + 1.42 * c.tilt + STEEPEST_MAP * (MAX(c.stand, 0.0) + MAX(-c.sunk, 0.0))) + c.stagger + 2.2 * c.cuts;
 }
 inline double max_fall() {
 	const Shape &c = shape;
@@ -99,7 +101,7 @@ inline double max_fall() {
 // How steep they are at most, m a metre, over ground of `p_ground`: a side, or the cone none reaches out of.
 inline double max_slope(const double p_ground) {
 	const Shape &c = shape;
-	return MAX(20.0, MAX(c.face, 2.0 * p_ground) * (1.0 + 0.6 * c.lean) * (1.0 + 0.85 * c.irregular + 3.2 * c.cuts / c.cut_wide * (1.0 + DEEP * p_ground))) + p_ground;
+	return MAX(20.0, MAX(c.face, 2.0 * p_ground) * (1.0 + 0.6 * c.lean) * (1.0 + 0.85 * c.irregular + 7.4 * c.cuts / c.cut_wide * (1.0 + DEEP * p_ground))) + p_ground;
 }
 
 inline void hash4(const int64_t p_x, const int64_t p_y, const int64_t p_z, const uint32_t p_salt, double r_out[4]) {
@@ -121,13 +123,15 @@ inline void hash4(const int64_t p_x, const int64_t p_y, const int64_t p_z, const
 }
 
 // The sides' chiselling, m out or in at `p_at`: flat cuts at angles of their own, each cell of the lattice one, the outermost of them.
+// Each has gone under all of them (`p_amount` in) before its cell is out of those looked through. Tilted enough, one was still the outermost there:
+// the side jumped metres, a break no grid can follow, and every one was a row of teeth (the user, 2026-12-27).
 inline double cuts_at(const Vector3 &p_at, const double p_amount, const double p_size) {
 	const Vector3 p = p_at / p_size;
 	const double bx = Math::floor(double(p.x));
 	const double by = Math::floor(double(p.y));
 	const double bz = Math::floor(double(p.z));
 	const double c = 1.6 * p_amount / p_size;
-	double best = -1e9;
+	double best = -p_amount;
 	for (int k = 0; k < 27; ++k) {
 		const int cx = k % 3 - 1;
 		const int cy = (k / 3) % 3 - 1;
@@ -138,9 +142,13 @@ inline double cuts_at(const Vector3 &p_at, const double p_amount, const double p
 		const double y = (p.y - (by + cy + 0.5 + (r[1] - 0.5) * 0.6)) * p_size;
 		const double z = (p.z - (bz + cz + 0.5 + (r[2] - 0.5) * 0.6)) * p_size;
 		const double far = MAX(Math::abs(x), MAX(Math::abs(y), Math::abs(z)));
-		best = MAX(best, (r[3] - 0.5) * 0.7 * p_amount + (x * (r[1] - 0.5) + y * (r[2] - 0.5) + z * (r[0] - 0.5)) * 1.6 * c - c * far);
+		const double sum = 1.6 * (Math::abs(r[0] - 0.5) + Math::abs(r[1] - 0.5) + Math::abs(r[2] - 0.5));
+		const double turn = 1.6 * c * MIN(1.0, 1.2 / MAX(sum, 1e-6));
+		const double at = (r[3] - 0.5) * 0.7 * p_amount;
+		const double gone = MAX(at + p_amount + 1.2 * p_size * c * (MIN(sum, 1.2) - 1.0), 0.0) / (0.4 * p_size);
+		best = MAX(best, at + (x * (r[1] - 0.5) + y * (r[2] - 0.5) + z * (r[0] - 0.5)) * turn - c * far - gone * MAX(far - 0.8 * p_size, 0.0));
 	}
-	return best + 0.35 * p_amount;
+	return best + 0.95 * p_amount;
 }
 
 inline double fract(const double p_x) {
@@ -158,6 +166,7 @@ inline double stack(const PlanetMacroMapData &p_map, const double p_height_scale
 	const int64_t by = int64_t(Math::floor(double(p_q.y) / p_size));
 	const int64_t bz = int64_t(Math::floor(double(p_q.z) / p_size));
 	const double steep = MAX(s.face, 2.0 * p_slope);
+	const double edge = MAX(s.edge * EDGE_SOLID, 1e-3);
 	const Vector3 e1 = p_d.cross(Math::abs(p_d.y) < 0.9 ? Vector3(0, 1, 0) : Vector3(1, 0, 0)).normalized();
 	const Vector3 e2 = p_d.cross(e1);
 	for (int k = 0; k < 27; ++k) {
@@ -181,7 +190,7 @@ inline double stack(const PlanetMacroMapData &p_map, const double p_height_scale
 		hash4(cx, cy, cz, p_salt + 1u, r2);
 		// It stands on the hill at its own middle, the same wherever it is asked from.
 		const double top = p_height_scale * (double(p_map.sample(at / r_at).height) - 0.5) + p_up + (r[3] * 2.0 - 1.0) * s.stagger * p_size / s.large;
-		double is = top + s.tread * p_rise.dot(off) + ((r2[0] - 0.5) * o1 + (r2[1] - 0.5) * o2) * 2.0 * s.tilt;
+		double is = top + s.tread * MIN(1.0, TREAD_SLOPE / MAX(p_slope, 1e-6)) * p_rise.dot(off) + ((r2[0] - 0.5) * o1 + (r2[1] - 0.5) * o2) * 2.0 * s.tilt;
 		if (is < p_best - 0.5 * p_size) {
 			continue;
 		}
@@ -206,12 +215,12 @@ inline double stack(const PlanetMacroMapData &p_map, const double p_height_scale
 			const double far = p1 * way1 + p2 * way2 - BACK * p_size * MAX(way1 * up1 + way2 * up2, 0.0);
 			const double wide = p_size * (0.34 + 0.22 * m2) * (1.0 - 0.5 * s.gap);
 			double slope = 0.8 + 1.4 * m1 + s.tread * p_slope;
-			lower(top - slope * (far - wide * (0.3 + m3 + 1.2 * (1.0 - s.bevel)) - p_cut), slope * s.edge);
+			lower(top - slope * (far - wide * (0.3 + m3 + 1.2 * (1.0 - s.bevel)) - p_cut), slope * edge);
 			slope = steep * (1.0 + (m0 - 0.4) * s.lean);
-			lower(top - slope * (far - wide - p_cut), slope * s.edge);
+			lower(top - slope * (far - wide - p_cut), slope * edge);
 			// No corner far out: where two sides met at a sharp angle it stood up as a fin.
 			const double at_corner = p1 * CORNER[j][0] + p2 * CORNER[j][1] - BACK * p_size * MAX(CORNER[j][0] * up1 + CORNER[j][1] * up2, 0.0);
-			lower(top - steep * (at_corner - (0.46 + 0.08 * m3) * p_size * (1.0 - 0.5 * s.gap) - p_cut), steep * s.edge);
+			lower(top - steep * (at_corner - (0.46 + 0.08 * m3) * p_size * (1.0 - 0.5 * s.gap) - p_cut), steep * edge);
 		}
 		// Nor does one reach out of the cells looked through.
 		const double far = double(off.length());
