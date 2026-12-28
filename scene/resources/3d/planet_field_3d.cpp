@@ -33,6 +33,7 @@
 
 #include "core/math/planet_hash_noise_shader.h"
 #include "core/object/class_db.h"
+#include "scene/resources/mesh.h"
 
 void PlanetField3D::set_base_radius(real_t p_radius) {
 	ERR_FAIL_COND_MSG(p_radius <= 0, "PlanetField3D base radius must be greater than zero.");
@@ -138,6 +139,148 @@ PackedFloat32Array PlanetField3D::get_cliff_shape() {
 			out.push_back(from[i]);
 		}
 	}
+	return out;
+}
+
+Vector2 PlanetField3D::floe_at(const Vector3 &p_unit_dir) const {
+	double under = 0.0;
+	double top = 0.0;
+	return data.floe_at(p_unit_dir, under, top) ? Vector2(under, top) : Vector2();
+}
+
+namespace {
+
+struct IceMesh {
+	Vector<Vector3> vertices;
+	Vector<Vector3> normals;
+	Vector<Color> colors;
+	Vector<Vector2> uvs;
+	Vector<int> indices;
+};
+
+} // namespace
+
+// The floating ice whose middles are in a tile of space, `p_tile_size` m a side, as a mesh about that tile's middle: a surface's
+// arrays, or none. Its shapes are those it is stood on by (PlanetIce::Slab). `p_kinds` a bit for each of PlanetIce::Kind.
+// COLOR: its own number, its kind (of 4), how far out it is, whether it is its top. UV: m over the sea, and m from its edge.
+Array PlanetField3D::ice_mesh(const Vector3i &p_tile, double p_tile_size, int p_kinds) const {
+	Array none;
+	ERR_FAIL_COND_V(p_tile_size < 1.0, none);
+	if (!data.use_ice()) {
+		return none;
+	}
+	const Vector3 low = Vector3(p_tile) * p_tile_size;
+	const Vector3 centre = low + Vector3(0.5, 0.5, 0.5) * p_tile_size;
+	const double radius = data.base_radius;
+	const double sea = data.sea_level_radius;
+	IceMesh m;
+	for (int kind = 0; kind < PlanetIce::KINDS; ++kind) {
+		if (!(p_kinds & (1 << kind))) {
+			continue;
+		}
+		const double size = PlanetIce::SLABS[kind].p.size;
+		// A cell's middle is brought to the sea's sphere: from up to 0.6 of a cell over or under it.
+		int64_t from[3];
+		int64_t to[3];
+		for (int i = 0; i < 3; ++i) {
+			from[i] = int64_t(Math::floor(double(low[i]) / size)) - 1;
+			to[i] = int64_t(Math::floor((double(low[i]) + p_tile_size) / size)) + 1;
+		}
+		for (int64_t x = from[0]; x <= to[0]; ++x) {
+			for (int64_t y = from[1]; y <= to[1]; ++y) {
+				for (int64_t z = from[2]; z <= to[2]; ++z) {
+					PlanetIce::SlabSeed seed;
+					if (!PlanetIce::slab_seed(kind, radius, x, y, z, seed)) {
+						continue;
+					}
+					const Vector3 there = seed.at * radius;
+					if (Vector3i((there / p_tile_size).floor()) != p_tile) {
+						continue;
+					}
+					double depth = 0.0;
+					const double much = data.ice_much(seed.at, depth);
+					PlanetIce::Slab s;
+					if (!PlanetIce::slab_finish(kind, radius, seed, much, depth, s)) {
+						continue;
+					}
+					double way[PlanetIce::MOST_CORNERS][3];
+					for (int i = 0; i < s.corners; ++i) {
+						way[i][2] = s.corner(i, way[i][0], way[i][1]);
+					}
+					// Rings from its middle out over its top, and then in under it. How each faces: out, and up.
+					struct Ring {
+						double out;
+						double height;
+						double sideways;
+						double up;
+						float top;
+					};
+					const Ring rings[] = {
+						{ 0.0, s.top, 0.0, 1.0, 1.0f },
+						{ s.brow * 0.55, s.top, 0.0, 1.0, 1.0f },
+						{ s.brow, s.top, 0.05, 1.0, 1.0f },
+						{ s.lip, PlanetIce::LIP * s.top, 1.0, 0.55, 0.5f },
+						{ 1.0, s.brink, 1.0, 0.0, 0.0f },
+						{ s.foot, -s.deep, 0.35, -1.0, 0.0f },
+						{ 0.0, -s.deep, 0.0, -1.0, 0.0f },
+					};
+					int before = -1;
+					for (int ring = 0; ring < 7; ++ring) {
+						if (ring == 1 && size < 40.0) {
+							continue; // The sea curves away under a large one.
+						}
+						const Ring &at = rings[ring];
+						const int count = at.out == 0.0 ? 1 : s.corners;
+						const int first = m.vertices.size();
+						for (int i = 0; i < count; ++i) {
+							const double *w = way[i];
+							const double p1 = w[0] * w[2] * at.out;
+							const double p2 = w[1] * w[2] * at.out;
+							const Vector3 q = s.t1 * p1 + s.t2 * p2 + s.at * Math::sqrt(MAX(radius * radius - p1 * p1 - p2 * p2, 0.0));
+							const Vector3 up = q / radius;
+							const double height = at.height + s.lean[0] * p1 + s.lean[1] * p2;
+							const double *b = way[(i + s.corners - 1) % s.corners];
+							const double *a = way[(i + 1) % s.corners];
+							const Vector3 sideways = (s.t1 * (a[1] * a[2] - b[1] * b[2]) - s.t2 * (a[0] * a[2] - b[0] * b[2])).normalized();
+							m.vertices.push_back(up * (sea + height) - centre);
+							m.normals.push_back((sideways * at.sideways + (up - s.t1 * s.lean[0] - s.t2 * s.lean[1]) * at.up).normalized());
+							m.colors.push_back(Color(float(s.own), float(kind) / 4.0f, float(at.out), at.top));
+							m.uvs.push_back(Vector2(height, w[2] * (1.0 - at.out)));
+						}
+						if (before >= 0) {
+							for (int i = 0; i < s.corners; ++i) {
+								const int j = (i + 1) % s.corners;
+								if (first - before == 1) {
+									for (const int v : { before, first + j, first + i }) {
+										m.indices.push_back(v);
+									}
+								} else if (count == 1) {
+									for (const int v : { before + i, before + j, first }) {
+										m.indices.push_back(v);
+									}
+								} else {
+									for (const int v : { before + i, before + j, first + j, before + i, first + j, first + i }) {
+										m.indices.push_back(v);
+									}
+								}
+							}
+						}
+						before = first;
+					}
+				}
+			}
+		}
+	}
+	if (m.indices.is_empty()) {
+		return none;
+	}
+	Array out;
+	out.resize(Mesh::ARRAY_MAX);
+	out[Mesh::ARRAY_VERTEX] = m.vertices;
+	out[Mesh::ARRAY_NORMAL] = m.normals;
+	out[Mesh::ARRAY_COLOR] = m.colors;
+	out[Mesh::ARRAY_TEX_UV] = m.uvs;
+	out[Mesh::ARRAY_INDEX] = m.indices;
 	return out;
 }
 
@@ -365,6 +508,13 @@ void PlanetField3D::set_cliff_strength(real_t p_v) {
 }
 real_t PlanetField3D::get_cliff_strength() const { return data.cliff_strength; }
 
+void PlanetField3D::set_ice_strength(real_t p_v) {
+	ERR_FAIL_COND_MSG(p_v < 0.0 || p_v > 1.0, "PlanetField3D ice_strength is out of range.");
+	data.ice_strength = p_v;
+	emit_changed();
+}
+real_t PlanetField3D::get_ice_strength() const { return data.ice_strength; }
+
 void PlanetField3D::set_terrace_step(real_t p_v) {
 	ERR_FAIL_COND_MSG(p_v < 0, "PlanetField3D terrace_step cannot be negative.");
 	data.terrace_step = p_v;
@@ -524,6 +674,7 @@ void PlanetField3D::use_default_biomes() {
 		profile->set_landform_strength(e.landform_strength);
 		profile->set_hill_strength(e.hill_strength);
 		profile->set_cliff_set(e.cliff_set);
+		profile->set_sea_ice(e.sea_ice);
 		profile->set_shape_standard(e.shape.standard);
 		profile->set_shape_billow(e.shape.billow);
 		profile->set_shape_ridged(e.shape.ridged);
@@ -715,6 +866,8 @@ void PlanetField3D::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("get_plan_freedom"), &PlanetField3D::get_plan_freedom);
 	ClassDB::bind_method(D_METHOD("set_cliff_strength", "value"), &PlanetField3D::set_cliff_strength);
 	ClassDB::bind_method(D_METHOD("get_cliff_strength"), &PlanetField3D::get_cliff_strength);
+	ClassDB::bind_method(D_METHOD("set_ice_strength", "value"), &PlanetField3D::set_ice_strength);
+	ClassDB::bind_method(D_METHOD("get_ice_strength"), &PlanetField3D::get_ice_strength);
 	ClassDB::bind_method(D_METHOD("set_terrace_step", "value"), &PlanetField3D::set_terrace_step);
 	ClassDB::bind_method(D_METHOD("get_terrace_step"), &PlanetField3D::get_terrace_step);
 	ClassDB::bind_method(D_METHOD("set_terrace_riser", "value"), &PlanetField3D::set_terrace_riser);
@@ -763,6 +916,13 @@ void PlanetField3D::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("get_blended_params", "unit_dir"), &PlanetField3D::get_blended_params);
 	ClassDB::bind_method(D_METHOD("resolve_biome_at", "temperature", "moisture"), &PlanetField3D::resolve_biome_at);
 	ClassDB::bind_method(D_METHOD("has_water"), &PlanetField3D::has_water);
+	ClassDB::bind_method(D_METHOD("sea_ice", "unit_dir"), &PlanetField3D::sea_ice);
+	ClassDB::bind_method(D_METHOD("eval_ground", "unit_dir"), &PlanetField3D::eval_ground);
+	ClassDB::bind_method(D_METHOD("eval_land", "unit_dir"), &PlanetField3D::eval_land);
+	ClassDB::bind_method(D_METHOD("solid_at", "unit_dir", "radius"), &PlanetField3D::solid_at);
+	ClassDB::bind_method(D_METHOD("sea_calmed", "unit_dir", "heights"), &PlanetField3D::sea_calmed);
+	ClassDB::bind_method(D_METHOD("floe_at", "unit_dir"), &PlanetField3D::floe_at);
+	ClassDB::bind_method(D_METHOD("ice_mesh", "tile", "tile_size", "kinds"), &PlanetField3D::ice_mesh);
 	ClassDB::bind_method(D_METHOD("sea_depth", "unit_dir"), &PlanetField3D::sea_depth);
 	ClassDB::bind_method(D_METHOD("is_submerged", "unit_dir"), &PlanetField3D::is_submerged);
 	ClassDB::bind_method(D_METHOD("is_point_underwater", "point"), &PlanetField3D::is_point_underwater);
@@ -805,6 +965,7 @@ void PlanetField3D::_bind_methods() {
 	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "mountain_ridge", PROPERTY_HINT_RANGE, "0,4,0.001"), "set_mountain_ridge", "get_mountain_ridge");
 	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "plan_freedom"), "set_plan_freedom", "get_plan_freedom");
 	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "cliff_strength", PROPERTY_HINT_RANGE, "0,1,0.001"), "set_cliff_strength", "get_cliff_strength");
+	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "ice_strength", PROPERTY_HINT_RANGE, "0,1,0.001"), "set_ice_strength", "get_ice_strength");
 	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "terrace_step", PROPERTY_HINT_RANGE, "0,1000,0.1,or_greater,suffix:m"), "set_terrace_step", "get_terrace_step");
 	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "terrace_riser", PROPERTY_HINT_RANGE, "0.02,1,0.001"), "set_terrace_riser", "get_terrace_riser");
 	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "plateau_height", PROPERTY_HINT_RANGE, "0,1000,0.1,or_greater,suffix:m"), "set_plateau_height", "get_plateau_height");
