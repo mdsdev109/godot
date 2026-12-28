@@ -34,6 +34,7 @@
 #include "core/math/math_funcs.h"
 #include "core/math/planet_biome.h"
 #include "core/math/planet_cliffs.h"
+#include "core/math/planet_ice.h"
 #include "core/math/planet_coast.h"
 #include "core/math/planet_hash_noise.h"
 #include "core/math/planet_height_edits.h"
@@ -182,11 +183,11 @@ struct PlanetFieldData {
 	// dug into: a hole inland does not become ocean because someone dug below sea level, and the
 	// water surface is masked by this, not by the excavated geometry.
 	double sea_depth(const Vector3 &p_unit_dir) const {
-		return sea_level_radius - eval_radius(p_unit_dir);
+		return sea_level_radius - eval_ground(p_unit_dir);
 	}
 
 	bool is_submerged(const Vector3 &p_unit_dir) const {
-		return has_water() && sea_depth(p_unit_dir) > 0.0;
+		return has_water() && eval_land(p_unit_dir) < sea_level_radius; // a berg is not land
 	}
 
 	// Is a point inside the sea? Used for underwater effects, buoyancy and camera state.
@@ -222,7 +223,7 @@ struct PlanetFieldData {
 		if (!has_water()) {
 			return p_max_search;
 		}
-		const double h0 = eval_radius(p_unit_dir) - sea_level_radius;
+		const double h0 = eval_land(p_unit_dir) - sea_level_radius;
 		if (h0 <= 0.0) {
 			// Already standing on sea bed. The coast is not nearby, it is underfoot.
 			return 0.0;
@@ -260,7 +261,7 @@ struct PlanetFieldData {
 			while (s < nearest) {
 				const double a = s / sea_level_radius;
 				const Vector3 d = (p_unit_dir * PlanetDetMath::cos(a) + t * PlanetDetMath::sin(a)).normalized();
-				const double h = eval_radius(d) - sea_level_radius;
+				const double h = eval_land(d) - sea_level_radius;
 				if (h <= 0.0) {
 					nearest = s;
 					break;
@@ -336,6 +337,9 @@ struct PlanetFieldData {
 
 	// Cliffs: walls of rock wherever the macro map is steep (planet_cliffs.h). 0 has none, 1 all of them.
 	double cliff_strength = 0.0;
+
+	// Ice on the sea (planet_ice.h), as much as each biome says (PlanetBiomeProfileData::sea_ice), times this. 0 has none.
+	double ice_strength = 0.0;
 
 	// Globally aligned vertical spacing between terrain shelves, in metres. Individual biomes blend
 	// their terrace strength, but not the spacing: changing the spacing across climate boundaries
@@ -432,6 +436,103 @@ struct PlanetFieldData {
 		}
 		const double freedom = plan_freedom ? double(macro_map->sample(p_unit_dir).weirdness) : 1.0;
 		return left * PlanetCliff::offset(*macro_map, biomes, macro_height_scale, base_radius, p_unit_dir, cliff_strength * MIN(freedom, 1.0));
+	}
+
+	bool use_ice() const { return ice_strength > 0.0 && has_water() && use_biomes(); }
+
+	double _map_bed(const PlanetMacroSample &p_map) const { return base_radius + macro_height_scale * (double(p_map.height) - 0.5) - sea_level_radius; }
+
+	// How much of what floats there is at a place, 0 to 1, and how deep the sea is there by the map.
+	double ice_much(const Vector3 &p_unit_dir, double &r_depth) const {
+		const PlanetMacroSample map = macro_map->sample(p_unit_dir);
+		const double cold = ice_strength * PlanetIce::cold_at(biomes, map);
+		r_depth = -_map_bed(map);
+		return cold <= 0.01 || r_depth >= PlanetIce::FLOES_TO[1] ? 0.0 : PlanetIce::amount(cold, p_unit_dir * base_radius, r_depth) * PlanetIce::inshore(PlanetIce::FLOES_TO, r_depth);
+	}
+
+	// The heights of the sea's moving waves at a place, less for the ice there.
+	void sea_calmed(const Vector3 &p_unit_dir, double r_high[3]) const {
+		if (use_ice()) {
+			double depth;
+			PlanetIce::calm(ice_much(p_unit_dir, depth), r_high);
+		}
+	}
+
+	// The radius of the ground where without its bergs it is `p_radius`.
+	double iced(const Vector3 &p_unit_dir, const double p_radius) const {
+		if (!use_ice() || p_radius >= sea_level_radius) {
+			return p_radius;
+		}
+		const PlanetMacroSample map = macro_map->sample(p_unit_dir);
+		const double cold = ice_strength * PlanetIce::cold_at(biomes, map);
+		return cold <= 0.01 ? p_radius : sea_level_radius + PlanetIce::surface(cold, base_radius, p_unit_dir, p_radius - sea_level_radius, _map_bed(map),
+												  [&](const Vector3 &p_at) { return _map_bed(macro_map->sample(p_at)); });
+	}
+
+	// Whether any of the sea's floating ice can be at a place whose ground is `p_ground`.
+	bool _may_float(const Vector3 &p_unit_dir, const double p_ground) const {
+		return use_ice() && p_ground < sea_level_radius + PlanetIce::SLAB_HIGHEST && PlanetIce::cold_at(biomes, macro_map->sample(p_unit_dir)) > 0.0;
+	}
+
+	// The ground's radius with the slabs floating over it taken for ground: their tops, their sides going on down to the bed.
+	double _floated(const Vector3 &p_unit_dir, const double p_ground) const {
+		if (!_may_float(p_unit_dir, p_ground)) {
+			return p_ground;
+		}
+		double high = -1e30;
+		PlanetIce::slabs_over(base_radius, p_unit_dir * base_radius,
+				[&](const Vector3 &p_at, double &r_depth) { return ice_much(p_at, r_depth); },
+				[&](const PlanetIce::Slab &p_slab, const double p_1, const double p_2) {
+					double top, under;
+					p_slab.at_point(p_1, p_2, top, under);
+					high = MAX(high, top);
+				});
+		return MAX(p_ground, sea_level_radius + high);
+	}
+
+	// The slabs over a place, `r_under` to `r_top` from the middle; false where there are none.
+	bool floe_at(const Vector3 &p_unit_dir, double &r_under, double &r_top) const {
+		r_under = 1e30;
+		r_top = -1e30;
+		if (!use_ice() || PlanetIce::cold_at(biomes, macro_map->sample(p_unit_dir)) <= 0.0) {
+			return false;
+		}
+		PlanetIce::slabs_over(base_radius, p_unit_dir * base_radius,
+				[&](const Vector3 &p_at, double &r_depth) { return ice_much(p_at, r_depth); },
+				[&](const PlanetIce::Slab &p_slab, const double p_1, const double p_2) {
+					double top, under;
+					p_slab.at_point(p_1, p_2, top, under);
+					if (top > under) {
+						r_top = MAX(r_top, sea_level_radius + top);
+						r_under = MIN(r_under, sea_level_radius + under);
+					}
+				});
+		return r_top > r_under;
+	}
+
+	// Whether a point is in the ground or in a slab: under one there is water.
+	bool solid_at(const Vector3 &p_unit_dir, const double p_r) const {
+		if (p_r <= eval_ground(p_unit_dir)) {
+			return true;
+		}
+		if (!use_ice() || p_r > sea_level_radius + PlanetIce::SLAB_HIGHEST || p_r < sea_level_radius - PlanetIce::SLAB_DEEPEST) {
+			return false;
+		}
+		double under;
+		double top;
+		return floe_at(p_unit_dir, under, top) && p_r <= top && p_r >= under;
+	}
+
+	// How thick the ice is over the ground at a point, m, what floats and the bergs; 0 where there is none.
+	double sea_ice(const Vector3 &p_unit_dir) const {
+		if (!use_ice()) {
+			return 0.0;
+		}
+		PlanetFieldData bare = *this;
+		bare.ice_strength = 0.0;
+		bare.height_edits = nullptr;
+		const double ground = bare.eval_radius(p_unit_dir);
+		return _floated(p_unit_dir, iced(p_unit_dir, ground)) - ground;
 	}
 
 	// Height the landforms add at a point, given the blended landform and hill strengths.
@@ -562,6 +663,9 @@ struct PlanetFieldData {
 			r_max_offset += cliff_strength * PlanetCliff::max_rise();
 			r_min_offset -= cliff_strength * PlanetCliff::max_fall();
 		}
+		if (use_ice()) {
+			r_max_offset = MAX(r_max_offset, sea_level_radius - base_radius + PlanetIce::HIGHEST);
+		}
 	}
 
 	double get_min_radius() const {
@@ -591,14 +695,25 @@ struct PlanetFieldData {
 	// to float happens. In a double build `double * double -> float` and `float * float` round
 	// differently, and at planet scale that gap is a whole float32 ULP, which is 0.25 m. Both are the
 	// definition of `f`, so they must agree bit for bit, not approximately.
-	double eval_radius(const Vector3 &p_unit_dir) const {
+	double eval_ground(const Vector3 &p_unit_dir) const { return _ground(p_unit_dir, true); }
+
+	// The ground without any of the sea's ice, its bergs left out too: what is land, for towns, roads and the weather.
+	double eval_land(const Vector3 &p_unit_dir) const { return _ground(p_unit_dir, false); }
+
+	double _ground(const Vector3 &p_unit_dir, const bool p_bergs) const {
 		float terrace_strength = 0.f;
 		float plateau_strength = 0.f;
 		float landform_strength[2] = { 0.f, 0.f };
 		const double unshelved = eval_unshelved_offset(p_unit_dir, terrace_strength, plateau_strength, landform_strength);
 		const double offset = apply_terracing(unshelved, terrace_strength) + plateau_offset(p_unit_dir, plateau_strength)
 				+ landform_offset(p_unit_dir, landform_strength) + cliff_offset(p_unit_dir);
-		return apply_floor(base_radius + coast_offset(p_unit_dir, offset) + edit_offset(p_unit_dir));
+		const double bare = base_radius + coast_offset(p_unit_dir, offset);
+		return apply_floor((p_bergs ? iced(p_unit_dir, bare) : bare) + edit_offset(p_unit_dir));
+	}
+
+	// How high what one can stand on is: the ground, or the ice floating over it.
+	double eval_radius(const Vector3 &p_unit_dir) const {
+		return _floated(p_unit_dir, eval_ground(p_unit_dir));
 	}
 
 	double eval_unshelved_offset(const Vector3 &p_unit_dir, float &r_terrace_strength) const {
@@ -673,7 +788,7 @@ struct PlanetFieldData {
 			const double offset = apply_terracing(base_offset + local_amplitude * double(p_noise[i]), terrace_strength)
 					+ plateau_offset(p_dirs[i], plateau_strength) + landform_offset(p_dirs[i], landform_strength)
 					+ cliff_offset(p_dirs[i]);
-			r_radius[i] = apply_floor(base_radius + coast_offset(p_dirs[i], offset) + edit_offset(p_dirs[i]));
+			r_radius[i] = _floated(p_dirs[i], apply_floor(iced(p_dirs[i], base_radius + coast_offset(p_dirs[i], offset)) + edit_offset(p_dirs[i])));
 		}
 	}
 
@@ -774,6 +889,10 @@ struct PlanetFieldData {
 			const double character_slope = (double(coast.cliff_height) + 10.0) * 32.0 * PERLIN_3D_LIPSCHITZ_PER_LATTICE_UNIT / double(coast.character_period);
 			result = 4.0 * ((result + outline_slope) * profile_slope + character_slope);
 		}
+		// Its sides, and how it comes in from the shore and with the depth. Checked by measurement too.
+		if (use_ice()) {
+			result += PlanetIce::STEEPEST;
+		}
 		// Terraforming's slope adds on top of whatever the ground had (planet_height_edits.h).
 		if (height_edits) {
 			result += height_edits->max_gradient + cliff_strength * PlanetCliff::max_rise() * height_edits->max_clear_gradient;
@@ -861,7 +980,7 @@ inline bool planet_field_equal(const PlanetFieldData &a, const PlanetFieldData &
 			a.floor_radius != b.floor_radius || a.sea_level_radius != b.sea_level_radius ||
 			a.dig_margin != b.dig_margin ||
 			a.macro_height_scale != b.macro_height_scale || a.mountain_amplitude != b.mountain_amplitude ||
-			a.mountain_ridge != b.mountain_ridge || a.plan_freedom != b.plan_freedom || a.cliff_strength != b.cliff_strength || a.terrace_step != b.terrace_step ||
+			a.mountain_ridge != b.mountain_ridge || a.plan_freedom != b.plan_freedom || a.cliff_strength != b.cliff_strength || a.ice_strength != b.ice_strength || a.terrace_step != b.terrace_step ||
 			a.terrace_riser != b.terrace_riser || a.plateau_height != b.plateau_height ||
 			a.plateau_period != b.plateau_period || a.plateau_levels != b.plateau_levels ||
 			a.plateau_edge != b.plateau_edge || a.plateau_spread != b.plateau_spread ||
@@ -894,7 +1013,7 @@ inline bool planet_field_equal(const PlanetFieldData &a, const PlanetFieldData &
 				x.shape.standard != y.shape.standard || x.shape.billow != y.shape.billow ||
 				x.shape.ridged != y.shape.ridged || x.terrace_strength != y.terrace_strength ||
 				x.plateau_strength != y.plateau_strength || x.landform_strength != y.landform_strength ||
-				x.hill_strength != y.hill_strength || x.cliff_set != y.cliff_set) {
+				x.hill_strength != y.hill_strength || x.cliff_set != y.cliff_set || x.sea_ice != y.sea_ice) {
 			return false;
 		}
 	}

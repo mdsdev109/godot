@@ -662,6 +662,11 @@ struct Walker {
 		return field.is_valid() ? double(field->eval_radius(p_dir)) : radius;
 	}
 
+	// The bed under a place, the ice that floats over it left out (planet-demo docs/SEA_ICE.md).
+	double bed_radius(const Vector3 &p_dir) const {
+		return field.is_valid() ? double(field->eval_ground(p_dir)) : radius;
+	}
+
 	// The ground as a height along a direction from the planet's centre: f, then, while that point lies
 	// inside a carve, the lower point where the radial line leaves the carve's sphere. Not what the
 	// walker stands on (see cast()), but what the navigator and the deer do, and the camera's guess.
@@ -695,6 +700,19 @@ struct Walker {
 		return r;
 	}
 
+	// The ground for what is `p_r` from the middle: ground_radius, but under a floating slab the bed, the slab's underside in `r_lid`.
+	double ground_under(const Vector3 &p_dir, double p_r, double &r_lid) const {
+		r_lid = 1e30;
+		if (field.is_valid()) {
+			const Vector2 ice = field->floe_at(p_dir);
+			if (ice != Vector2() && p_r < (ice.x + ice.y) * 0.5) {
+				r_lid = ice.x;
+				return bed_radius(p_dir);
+			}
+		}
+		return ground_radius(p_dir);
+	}
+
 	Vector3 surface_point(const Vector3 &p_direction) const {
 		const Vector3 dir = p_direction.normalized();
 		return dir * ground_radius(dir);
@@ -711,7 +729,11 @@ struct Walker {
 				return true;
 			}
 		}
-		if (!use_terrain || p_point.length() > field_radius(p_point.normalized())) {
+		if (!use_terrain) {
+			return false;
+		}
+		const double r = p_point.length();
+		if (field.is_valid() ? !field->solid_at(p_point / MAX(r, 1e-9), r) : r > radius) {
 			return false;
 		}
 		for (uint32_t i = 0; i < carve_centres.size(); ++i) {
@@ -1133,6 +1155,15 @@ struct Walker {
 		double column = 0.0;
 	};
 
+	// The waves where there is ice: hardly any.
+	void _stilled(const Vector3 &p_dir, double r_high[SeaWaves::MOVING]) const {
+		static_assert(SeaWaves::MOVING == 3);
+		const Vector3 high = field->sea_calmed(p_dir, Vector3(r_high[0], r_high[1], r_high[2]));
+		for (int s = 0; s < SeaWaves::MOVING; ++s) {
+			r_high[s] = high[s];
+		}
+	}
+
 	// Only the sea's: where the ground is under its level. A cave under the bed is dry.
 	Wet wet_at(const Vector3 &p_point, double p_rough, double p_seconds) const {
 		Wet out;
@@ -1145,12 +1176,13 @@ struct Walker {
 			return out;
 		}
 		const Vector3 dir = p_point / r;
-		const double bed = field_radius(dir);
+		const double bed = bed_radius(dir);
 		if (bed >= sea || r < bed - 1.5) {
 			return out;
 		}
 		double high[SeaWaves::MOVING];
 		water.heights(p_rough, sea - bed, high);
+		_stilled(dir, high);
 		out.surface = sea + water.height_at(dir * sea, high, p_seconds);
 		out.over = out.surface - r;
 		out.column = out.surface - bed;
@@ -1167,12 +1199,13 @@ struct Walker {
 		}
 		const double sea = field->get_sea_level_radius();
 		const Vector3 dir = p_point.normalized();
-		const double deep = sea - field_radius(dir);
+		const double deep = sea - bed_radius(dir);
 		if (deep <= 0.0) {
 			return Vector3();
 		}
 		double high[SeaWaves::MOVING];
 		water.heights(p_rough, deep, high);
+		_stilled(dir, high);
 		Vector3 v = water.flow(dir * sea, high, p_seconds);
 		// Less down in it, and by the shore, where it would only wash one about.
 		v *= PlanetDetMath::exp(-MAX(p_over, 0.0) / flow_depth) * MIN(deep / 3.0, 1.0);
@@ -2311,6 +2344,10 @@ private:
 		if (cast(middle, middle - p_up * SWIM_RADIUS, bed)) {
 			feet += p_up * (SWIM_RADIUS - (middle - bed).dot(p_up));
 			v -= p_up * MIN(v.dot(p_up), 0.0);
+		} else if (cast(middle, middle + p_up * SWIM_RADIUS, bed)) {
+			// And off the ice over it: its middle against a floe's underside, it was held at the last of the slope down to it.
+			feet -= p_up * (SWIM_RADIUS - (bed - middle).dot(p_up));
+			v -= p_up * MAX(v.dot(p_up), 0.0);
 		}
 		const Vector3 level = wish - p_up * wish.dot(p_up);
 		if (level.length_squared() > 0.01) {

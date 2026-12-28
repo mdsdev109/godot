@@ -297,14 +297,21 @@ struct ShipBody {
 		double deepest = 0.0;
 		if (p_walker.use_terrain) {
 			const Vector3 dir = p_at.normalized();
-			const double over = p_at.length() - p_walker.ground_radius(dir);
+			const double r = p_at.length();
+			double lid;
+			double aside;
+			const double over = r - p_walker.ground_under(dir, r, lid);
+			if (lid - r < p_radius) {
+				deepest = p_radius - (lid - r); // Up against the underside of a floe.
+				r_out = -dir;
+			}
 			if (over < p_radius) {
 				Vector3 a;
 				Vector3 b;
 				Walker::tangents(dir, Walker::local_north(dir), a, b);
 				const double e = MAX(p_radius * 0.5, 0.5);
-				const double ga = p_walker.ground_radius((p_at + a * e).normalized()) - p_walker.ground_radius((p_at - a * e).normalized());
-				const double gb = p_walker.ground_radius((p_at + b * e).normalized()) - p_walker.ground_radius((p_at - b * e).normalized());
+				const double ga = p_walker.ground_under((p_at + a * e).normalized(), r, aside) - p_walker.ground_under((p_at - a * e).normalized(), r, aside);
+				const double gb = p_walker.ground_under((p_at + b * e).normalized(), r, aside) - p_walker.ground_under((p_at - b * e).normalized(), r, aside);
 				const Vector3 n = (dir * (2.0 * e) - a * ga - b * gb).normalized();
 				const double depth = p_radius - over * n.dot(dir);
 				if (depth > deepest) {

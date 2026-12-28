@@ -96,6 +96,8 @@ public:
 	bool get_plan_freedom() const;
 	void set_cliff_strength(real_t p_v);
 	real_t get_cliff_strength() const;
+	void set_ice_strength(real_t p_v);
+	real_t get_ice_strength() const;
 	void set_terrace_step(real_t p_v);
 	real_t get_terrace_step() const;
 	void set_terrace_riser(real_t p_v);
@@ -191,6 +193,17 @@ public:
 	// How much of the ground is cliff at each direction, 0 to 1: the most of nine points up to `p_reach` metres round it.
 	PackedFloat32Array get_cliff_shares(const PackedVector3Array &p_dirs, double p_reach) const;
 	bool has_water() const { return data.has_water(); }
+	real_t sea_ice(const Vector3 &p_unit_dir) const { return data.sea_ice(p_unit_dir); } // m of ice over the ground there
+	real_t eval_ground(const Vector3 &p_unit_dir) const { return data.eval_ground(p_unit_dir); } // what floats left out
+	real_t eval_land(const Vector3 &p_unit_dir) const { return data.eval_land(p_unit_dir); } // and the bergs
+	bool solid_at(const Vector3 &p_unit_dir, real_t p_radius) const { return data.solid_at(p_unit_dir, p_radius); }
+	Vector3 sea_calmed(const Vector3 &p_unit_dir, const Vector3 &p_heights) const {
+		double high[3] = { p_heights.x, p_heights.y, p_heights.z };
+		data.sea_calmed(p_unit_dir, high);
+		return Vector3(high[0], high[1], high[2]);
+	}
+	Vector2 floe_at(const Vector3 &p_unit_dir) const; // the radii of the floating ice's underside and top; zero, none
+	Array ice_mesh(const Vector3i &p_tile, double p_tile_size, int p_kinds) const;
 	real_t sea_depth(const Vector3 &p_unit_dir) const { return data.sea_depth(p_unit_dir); }
 	bool is_submerged(const Vector3 &p_unit_dir) const { return data.is_submerged(p_unit_dir); }
 	bool is_point_underwater(const Vector3 &p_point) const { return data.is_point_underwater(p_point); }

@@ -135,6 +135,7 @@ void JoltPlanetShape3D::set_data(const Variant &p_data) {
 	new_field.mountain_ridge = data.get("mountain_ridge", 0.0);
 	new_field.plan_freedom = data.get("plan_freedom", false);
 	new_field.cliff_strength = data.get("cliff_strength", 0.0);
+	new_field.ice_strength = data.get("ice_strength", 0.0);
 	new_field.terrace_step = data.get("terrace_step", 0.0);
 	new_field.terrace_riser = data.get("terrace_riser", 0.2);
 	new_field.plateau_height = data.get("plateau_height", 0.0);
@@ -162,10 +163,10 @@ void JoltPlanetShape3D::set_data(const Variant &p_data) {
 	const int64_t new_edits_stamp = int64_t(data.get("edits_stamp", 0));
 
 	const PackedFloat64Array biome_data = data.get("biomes", PackedFloat64Array());
-	new_field.biomes.count = MIN(int(biome_data.size() / 14), PlanetBiomeTable::MAX_BIOMES);
+	new_field.biomes.count = MIN(int(biome_data.size() / 15), PlanetBiomeTable::MAX_BIOMES);
 	for (int i = 0; i < new_field.biomes.count; ++i) {
 		PlanetBiomeProfileData &e = new_field.biomes.entries[i];
-		const double *r = biome_data.ptr() + i * 14;
+		const double *r = biome_data.ptr() + i * 15;
 		e.anchor_temperature = float(r[0]);
 		e.anchor_moisture = float(r[1]);
 		e.base_elevation = float(r[2]);
@@ -180,6 +181,7 @@ void JoltPlanetShape3D::set_data(const Variant &p_data) {
 		e.landform_strength = float(r[11]);
 		e.hill_strength = float(r[12]);
 		e.cliff_set = int(r[13]);
+		e.sea_ice = float(r[14]);
 	}
 
 	const int new_face = int(data.get("face", 0));
