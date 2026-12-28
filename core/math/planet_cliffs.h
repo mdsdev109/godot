@@ -169,6 +169,8 @@ inline double stack(const PlanetMacroMapData &p_map, const double p_height_scale
 	const double edge = MAX(s.edge * EDGE_SOLID, 1e-3);
 	const Vector3 e1 = p_d.cross(Math::abs(p_d.y) < 0.9 ? Vector3(0, 1, 0) : Vector3(1, 0, 0)).normalized();
 	const Vector3 e2 = p_d.cross(e1);
+	// One that is under another by more than this shows nowhere: not where the two meet either.
+	constexpr double UNDER = 0.05;
 	for (int k = 0; k < 27; ++k) {
 		const int64_t cx = bx + k % 3 - 1;
 		const int64_t cy = by + (k / 3) % 3 - 1;
@@ -191,7 +193,7 @@ inline double stack(const PlanetMacroMapData &p_map, const double p_height_scale
 		// It stands on the hill at its own middle, the same wherever it is asked from.
 		const double top = p_height_scale * (double(p_map.sample(at / r_at).height) - 0.5) + p_up + (r[3] * 2.0 - 1.0) * s.stagger * p_size / s.large;
 		double is = top + s.tread * MIN(1.0, TREAD_SLOPE / MAX(p_slope, 1e-6)) * p_rise.dot(off) + ((r2[0] - 0.5) * o1 + (r2[1] - 0.5) * o2) * 2.0 * s.tilt;
-		if (is < p_best - 0.5 * p_size) {
+		if (is < p_best - UNDER) {
 			continue;
 		}
 		// Its sides, six, by a bearing of its own; and as many cuts at its top's edge, the farther out the less there is of one.
@@ -205,7 +207,7 @@ inline double stack(const PlanetMacroMapData &p_map, const double p_height_scale
 			const double near = MAX(p_round - Math::abs(is - p_z), 0.0) / p_round;
 			is = MIN(is, p_z) - 0.25 * near * near * p_round;
 		};
-		for (int j = 0; j < 6; ++j) {
+		for (int j = 0; j < 6 && is >= p_best - UNDER; ++j) { // Each only takes from it.
 			const double m0 = fract(r[0] * 7.0 + r2[1] * 5.0 + j * 0.618);
 			const double m1 = fract(r[1] * 11.0 + r2[2] * 5.0 + j * 0.755);
 			const double m2 = fract(r[2] * 13.0 + r2[3] * 5.0 + j * 0.570);
@@ -225,8 +227,8 @@ inline double stack(const PlanetMacroMapData &p_map, const double p_height_scale
 		// Nor does one reach out of the cells looked through.
 		const double far = double(off.length());
 		is = MIN(is, top - 20.0 * (far - 0.8 * p_size));
-		const double near = MAX(0.05 - Math::abs(is - p_best), 0.0) / 0.05;
-		p_best = MAX(p_best, is) + 0.25 * near * near * 0.05;
+		const double near = MAX(UNDER - Math::abs(is - p_best), 0.0) / UNDER;
+		p_best = MAX(p_best, is) + 0.25 * near * near * UNDER;
 	}
 	return p_best;
 }
