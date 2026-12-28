@@ -104,6 +104,63 @@ real_t PlanetField3D::get_gain() const {
 	return data.fbm.gain;
 }
 
+void PlanetField3D::set_cliff_shape(const PackedFloat32Array &p_shape) {
+	constexpr int COUNT = sizeof(PlanetCliff::Shape) / sizeof(double);
+	const int sets = p_shape.size() / COUNT;
+	ERR_FAIL_COND_MSG(p_shape.is_empty() || p_shape.size() % COUNT != 0 || sets > PlanetCliff::MAX_SETS,
+			"PlanetField3D::set_cliff_shape takes 24 numbers for each biome's set, 16 sets at most.");
+	PlanetCliff::Shape shapes[PlanetCliff::MAX_SETS];
+	bool varied = false;
+	for (int n = 0; n < PlanetCliff::MAX_SETS; ++n) {
+		const int from = n < sets ? n : 0; // One not given is as the first.
+		PlanetCliff::Shape &shape = shapes[n];
+		double *to = &shape.large;
+		for (int i = 0; i < COUNT; ++i) {
+			to[i] = p_shape[from * COUNT + i];
+			ERR_FAIL_COND_MSG(!Math::is_finite(to[i]), "PlanetField3D::set_cliff_shape: a number is out of range.");
+			varied |= p_shape[from * COUNT + i] != p_shape[i];
+		}
+		ERR_FAIL_COND_MSG(shape.large < 4.0 || shape.middle < 4.0 || shape.small_ones < 2.0 || shape.cut_wide < 1.0 || shape.edge < 0.01 || shape.face < 0.5,
+				"PlanetField3D::set_cliff_shape: a number is out of range.");
+	}
+	for (int n = 0; n < PlanetCliff::MAX_SETS; ++n) {
+		PlanetCliff::shapes[n] = shapes[n];
+	}
+	PlanetCliff::varied = varied;
+	++PlanetCliff::stamp;
+}
+
+PackedFloat32Array PlanetField3D::get_cliff_shape() {
+	PackedFloat32Array out;
+	for (int n = 0; n < PlanetCliff::MAX_SETS; ++n) {
+		const double *from = &PlanetCliff::shapes[n].large;
+		for (size_t i = 0; i < sizeof(PlanetCliff::Shape) / sizeof(double); ++i) {
+			out.push_back(from[i]);
+		}
+	}
+	return out;
+}
+
+PackedFloat32Array PlanetField3D::get_cliff_shares(const PackedVector3Array &p_dirs, double p_reach) const {
+	PackedFloat32Array out;
+	out.resize(p_dirs.size());
+	float *w = out.ptrw();
+	for (int64_t n = 0; n < p_dirs.size(); ++n) {
+		w[n] = 0.0f;
+		if (data.cliff_strength <= 0.0 || !data.use_biomes()) {
+			continue;
+		}
+		const Vector3 d = p_dirs[n].normalized();
+		const Vector3 e1 = d.cross(Math::abs(d.y) < 0.9 ? Vector3(0, 1, 0) : Vector3(1, 0, 0)).normalized();
+		const Vector3 e2 = d.cross(e1);
+		for (int k = 0; k < 9; ++k) {
+			const Vector3 at = (d + (e1 * double(k % 3 - 1) + e2 * double(k / 3 - 1)) * (p_reach / data.base_radius)).normalized();
+			w[n] = MAX(w[n], float(PlanetCliff::share_at(*data.macro_map, data.biomes, data.macro_height_scale, data.base_radius, at, data.cliff_strength)));
+		}
+	}
+	return out;
+}
+
 String PlanetField3D::get_noise_glsl() {
 	return String::utf8(g_planet_hash_noise_shader);
 }
@@ -301,6 +358,13 @@ void PlanetField3D::set_plan_freedom(bool p_v) {
 }
 bool PlanetField3D::get_plan_freedom() const { return data.plan_freedom; }
 
+void PlanetField3D::set_cliff_strength(real_t p_v) {
+	ERR_FAIL_COND_MSG(p_v < 0.0 || p_v > 1.0, "PlanetField3D cliff_strength is out of range.");
+	data.cliff_strength = p_v;
+	emit_changed();
+}
+real_t PlanetField3D::get_cliff_strength() const { return data.cliff_strength; }
+
 void PlanetField3D::set_terrace_step(real_t p_v) {
 	ERR_FAIL_COND_MSG(p_v < 0, "PlanetField3D terrace_step cannot be negative.");
 	data.terrace_step = p_v;
@@ -459,6 +523,7 @@ void PlanetField3D::use_default_biomes() {
 		profile->set_plateau_strength(e.plateau_strength);
 		profile->set_landform_strength(e.landform_strength);
 		profile->set_hill_strength(e.hill_strength);
+		profile->set_cliff_set(e.cliff_set);
 		profile->set_shape_standard(e.shape.standard);
 		profile->set_shape_billow(e.shape.billow);
 		profile->set_shape_ridged(e.shape.ridged);
@@ -630,6 +695,9 @@ void PlanetField3D::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("eval_radius", "unit_dir"), &PlanetField3D::eval_radius);
 	ClassDB::bind_method(D_METHOD("eval_noise_at", "position"), &PlanetField3D::eval_noise_at);
 	ClassDB::bind_static_method("PlanetField3D", D_METHOD("get_noise_glsl"), &PlanetField3D::get_noise_glsl);
+	ClassDB::bind_static_method("PlanetField3D", D_METHOD("set_cliff_shape", "shape"), &PlanetField3D::set_cliff_shape);
+	ClassDB::bind_static_method("PlanetField3D", D_METHOD("get_cliff_shape"), &PlanetField3D::get_cliff_shape);
+	ClassDB::bind_method(D_METHOD("get_cliff_shares", "directions", "reach"), &PlanetField3D::get_cliff_shares);
 	ClassDB::bind_method(D_METHOD("set_macro_map", "map"), &PlanetField3D::set_macro_map);
 	ClassDB::bind_method(D_METHOD("set_height_edits", "edits"), &PlanetField3D::set_height_edits);
 	ClassDB::bind_method(D_METHOD("get_height_edits"), &PlanetField3D::get_height_edits);
@@ -645,6 +713,8 @@ void PlanetField3D::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("get_mountain_ridge"), &PlanetField3D::get_mountain_ridge);
 	ClassDB::bind_method(D_METHOD("set_plan_freedom", "value"), &PlanetField3D::set_plan_freedom);
 	ClassDB::bind_method(D_METHOD("get_plan_freedom"), &PlanetField3D::get_plan_freedom);
+	ClassDB::bind_method(D_METHOD("set_cliff_strength", "value"), &PlanetField3D::set_cliff_strength);
+	ClassDB::bind_method(D_METHOD("get_cliff_strength"), &PlanetField3D::get_cliff_strength);
 	ClassDB::bind_method(D_METHOD("set_terrace_step", "value"), &PlanetField3D::set_terrace_step);
 	ClassDB::bind_method(D_METHOD("get_terrace_step"), &PlanetField3D::get_terrace_step);
 	ClassDB::bind_method(D_METHOD("set_terrace_riser", "value"), &PlanetField3D::set_terrace_riser);
@@ -734,6 +804,7 @@ void PlanetField3D::_bind_methods() {
 	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "mountain_amplitude", PROPERTY_HINT_RANGE, "0,8,0.001"), "set_mountain_amplitude", "get_mountain_amplitude");
 	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "mountain_ridge", PROPERTY_HINT_RANGE, "0,4,0.001"), "set_mountain_ridge", "get_mountain_ridge");
 	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "plan_freedom"), "set_plan_freedom", "get_plan_freedom");
+	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "cliff_strength", PROPERTY_HINT_RANGE, "0,1,0.001"), "set_cliff_strength", "get_cliff_strength");
 	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "terrace_step", PROPERTY_HINT_RANGE, "0,1000,0.1,or_greater,suffix:m"), "set_terrace_step", "get_terrace_step");
 	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "terrace_riser", PROPERTY_HINT_RANGE, "0.02,1,0.001"), "set_terrace_riser", "get_terrace_riser");
 	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "plateau_height", PROPERTY_HINT_RANGE, "0,1000,0.1,or_greater,suffix:m"), "set_plateau_height", "get_plateau_height");

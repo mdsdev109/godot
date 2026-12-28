@@ -134,6 +134,7 @@ void JoltPlanetShape3D::set_data(const Variant &p_data) {
 	new_field.mountain_amplitude = data.get("mountain_amplitude", 0.0);
 	new_field.mountain_ridge = data.get("mountain_ridge", 0.0);
 	new_field.plan_freedom = data.get("plan_freedom", false);
+	new_field.cliff_strength = data.get("cliff_strength", 0.0);
 	new_field.terrace_step = data.get("terrace_step", 0.0);
 	new_field.terrace_riser = data.get("terrace_riser", 0.2);
 	new_field.plateau_height = data.get("plateau_height", 0.0);
@@ -161,10 +162,10 @@ void JoltPlanetShape3D::set_data(const Variant &p_data) {
 	const int64_t new_edits_stamp = int64_t(data.get("edits_stamp", 0));
 
 	const PackedFloat64Array biome_data = data.get("biomes", PackedFloat64Array());
-	new_field.biomes.count = MIN(int(biome_data.size() / 13), PlanetBiomeTable::MAX_BIOMES);
+	new_field.biomes.count = MIN(int(biome_data.size() / 14), PlanetBiomeTable::MAX_BIOMES);
 	for (int i = 0; i < new_field.biomes.count; ++i) {
 		PlanetBiomeProfileData &e = new_field.biomes.entries[i];
-		const double *r = biome_data.ptr() + i * 13;
+		const double *r = biome_data.ptr() + i * 14;
 		e.anchor_temperature = float(r[0]);
 		e.anchor_moisture = float(r[1]);
 		e.base_elevation = float(r[2]);
@@ -178,6 +179,7 @@ void JoltPlanetShape3D::set_data(const Variant &p_data) {
 		e.plateau_strength = float(r[10]);
 		e.landform_strength = float(r[11]);
 		e.hill_strength = float(r[12]);
+		e.cliff_set = int(r[13]);
 	}
 
 	const int new_face = int(data.get("face", 0));
@@ -204,13 +206,14 @@ void JoltPlanetShape3D::set_data(const Variant &p_data) {
 
 	// Footprints are compared too: like a field member missing from planet_field_equal(), a changed
 	// exclusion that does not count as a change would never reach the collider.
-	const bool unchanged = planet_field_equal(new_field, field) && new_edits_stamp == edits_stamp && planet_footprints_equal(new_exclusions, exclusions) && new_face == face && new_pi == patch_i && new_pj == patch_j && new_per_axis == patches_per_axis && new_lattice.resolution == lattice.resolution;
+	const bool unchanged = planet_field_equal(new_field, field) && new_edits_stamp == edits_stamp && PlanetCliff::stamp == cliff_stamp && planet_footprints_equal(new_exclusions, exclusions) && new_face == face && new_pi == patch_i && new_pj == patch_j && new_per_axis == patches_per_axis && new_lattice.resolution == lattice.resolution;
 	if (unchanged) {
 		return;
 	}
 
 	field = new_field;
 	edits_stamp = new_edits_stamp;
+	cliff_stamp = PlanetCliff::stamp;
 	exclusions = new_exclusions;
 	lattice = new_lattice;
 	face = new_face;

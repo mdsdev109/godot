@@ -90,6 +90,8 @@ public:
 	Array get_state() const;
 	// h at a direction, metres: what the edits add to the field there.
 	double sample(const Vector3 &p_dir) const;
+	// How much of the field's cliffs is taken away there, 0 to 1.
+	double sample_cleared(const Vector3 &p_dir) const;
 	// The view tiles changed since this was last asked, as keys (get_view_tile), and forgets them.
 	PackedInt64Array take_changed_view_tiles();
 	// A view tile's samples, SIDE x SIDE floats, row by row -- or empty if it has none.

@@ -94,6 +94,8 @@ public:
 	real_t get_mountain_ridge() const;
 	void set_plan_freedom(bool p_v);
 	bool get_plan_freedom() const;
+	void set_cliff_strength(real_t p_v);
+	real_t get_cliff_strength() const;
 	void set_terrace_step(real_t p_v);
 	real_t get_terrace_step() const;
 	void set_terrace_riser(real_t p_v);
@@ -183,6 +185,11 @@ public:
 	// the same text the voxel graph shader generator emits, so there is exactly one GPU implementation
 	// of the field rather than one per consumer.
 	static String get_noise_glsl();
+	// The cliffs' numbers, for every planet at once, in PlanetCliff::Shape's order (planet-demo's cliff_shape.gd).
+	static void set_cliff_shape(const PackedFloat32Array &p_shape);
+	static PackedFloat32Array get_cliff_shape();
+	// How much of the ground is cliff at each direction, 0 to 1: the most of nine points up to `p_reach` metres round it.
+	PackedFloat32Array get_cliff_shares(const PackedVector3Array &p_dirs, double p_reach) const;
 	bool has_water() const { return data.has_water(); }
 	real_t sea_depth(const Vector3 &p_unit_dir) const { return data.sea_depth(p_unit_dir); }
 	bool is_submerged(const Vector3 &p_unit_dir) const { return data.is_submerged(p_unit_dir); }

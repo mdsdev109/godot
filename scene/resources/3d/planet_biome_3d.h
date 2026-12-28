@@ -65,6 +65,8 @@ public:
 	real_t get_plateau_strength() const;
 	void set_landform_strength(real_t p_v);
 	real_t get_landform_strength() const;
+	void set_cliff_set(int p_set);
+	int get_cliff_set() const;
 	void set_hill_strength(real_t p_v);
 	real_t get_hill_strength() const;
 	void set_shape_standard(real_t p_v);

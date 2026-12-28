@@ -141,6 +141,21 @@ struct PlanetMacroMapData {
 	// Face-major, then row-major within a face. One PlanetMacroSample per texel.
 	std::vector<PlanetMacroSample> texels;
 
+	// The height channel's range: 0 to 1 as it is baked, and wider where a plan has written over it -- its mountains stand
+	// above 1. The field's global bounds go by it: by 0 to 1 a planned mountain rose out of the collider's shell, and rays and
+	// bodies went through it. measure() after writing texels.
+	float height_min = 0.f;
+	float height_max = 1.f;
+
+	void measure() {
+		height_min = 0.f;
+		height_max = 1.f;
+		for (const PlanetMacroSample &s : texels) {
+			height_min = s.height < height_min ? s.height : height_min;
+			height_max = s.height > height_max ? s.height : height_max;
+		}
+	}
+
 	bool is_valid() const {
 		return resolution > 0 && texels.size() == size_t(FACE_COUNT) * size_t(resolution) * size_t(resolution);
 	}
@@ -441,14 +456,14 @@ struct PlanetMacroMapData {
 		}
 	}
 	// Steepest the bilinear height channel can be, per metre of surface travel, per unit of the
-	// channel. Worst case is a full 0-to-1 swing between adjacent texels, so it is set by the texel
+	// channel. Worst case is a full swing of the channel's range between adjacent texels, so it is set by the texel
 	// spacing on the ground: one cube face spans a quarter turn, hence (pi/2 * radius) / resolution.
 	double max_height_gradient_per_metre(const double p_planet_radius) const {
 		if (!is_valid() || p_planet_radius <= 0.0) {
 			return 0.0;
 		}
 		const double texel_m = (Math::PI * 0.5 * p_planet_radius) / double(resolution);
-		return texel_m > 0.0 ? (1.0 / texel_m) : 0.0;
+		return texel_m > 0.0 ? (double(height_max - height_min) / texel_m) : 0.0;
 	}
 };
 
@@ -484,6 +499,7 @@ struct PlanetBiomeProfileData {
 	float plateau_strength = 0.f; // 0 has no plateaus; 1 raises each plateau level by the full height.
 	float landform_strength = 0.f; // Scales the major landforms (ranges, massifs, volcanoes, mesas).
 	float hill_strength = 0.f; // Scales the minor landforms (hills, buttes, knolls).
+	int cliff_set = 0; // Which of the cliffs' sets of numbers its cliffs are made by (PlanetCliff::shapes).
 	PlanetHashNoise::ShapeMix shape;
 
 	// Which surface material this biome wears, on flat ground and on cliffs.

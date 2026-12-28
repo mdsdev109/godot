@@ -58,6 +58,14 @@ PB_SETGET(shape_ridged, shape.ridged, 0.0, 1.0)
 
 #undef PB_SETGET
 
+void PlanetBiomeProfile3D::set_cliff_set(int p_set) {
+	data.cliff_set = CLAMP(p_set, 0, PlanetBiomeTable::MAX_BIOMES - 1);
+	emit_changed();
+}
+int PlanetBiomeProfile3D::get_cliff_set() const {
+	return data.cliff_set;
+}
+
 // Integers, so they do not go through the float clamp macro above. Clamped to the palette anyway:
 // an index the renderer has no material for would read a texture layer that is not there.
 void PlanetBiomeProfile3D::set_ground_material(int p_v) {
@@ -87,6 +95,7 @@ void PlanetBiomeProfile3D::_bind_methods() {
 	PB_BIND(plateau_strength)
 	PB_BIND(landform_strength)
 	PB_BIND(hill_strength)
+	PB_BIND(cliff_set)
 	PB_BIND(shape_standard)
 	PB_BIND(shape_billow)
 	PB_BIND(shape_ridged)
@@ -107,6 +116,7 @@ void PlanetBiomeProfile3D::_bind_methods() {
 	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "plateau_strength", PROPERTY_HINT_RANGE, "0,1,0.001"), "set_plateau_strength", "get_plateau_strength");
 	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "landform_strength", PROPERTY_HINT_RANGE, "0,2,0.001"), "set_landform_strength", "get_landform_strength");
 	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "hill_strength", PROPERTY_HINT_RANGE, "0,2,0.001"), "set_hill_strength", "get_hill_strength");
+	ADD_PROPERTY(PropertyInfo(Variant::INT, "cliff_set", PROPERTY_HINT_RANGE, "0,15,1"), "set_cliff_set", "get_cliff_set");
 
 	ADD_GROUP("Shape Mix", "shape_");
 	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "shape_standard", PROPERTY_HINT_RANGE, "0,1,0.001"), "set_shape_standard", "get_shape_standard");
@@ -183,6 +193,9 @@ PlanetMacroMap3D::~PlanetMacroMap3D() {
 // Replaces the registered map with the current data. Called after anything that produces new texels,
 // so a shape resolving the id always gets what the inspector is showing.
 void PlanetMacroMap3D::_republish() {
+	if (data != nullptr) {
+		data->measure();
+	}
 	PlanetMacroMapRegistry::unregister_map(registry_id);
 	registry_id = data != nullptr ? PlanetMacroMapRegistry::register_map(data) : 0;
 }
