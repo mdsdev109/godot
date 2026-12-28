@@ -80,7 +80,10 @@ inline Shape shape;
 
 inline constexpr double ARM = 40.0; // m: the ground's height and slope are of nine points this far round, four,
 inline constexpr double ARM_BETWEEN = 22.0; // and four between them.
-inline constexpr double DEEP = 3.0; // The cuts change up a side as if the rock went on into the hill: by its height, times this.
+inline constexpr double DEEP = 1.0; // The cuts change up a side as if the rock went on into the hill: by its height, times this. More, and on a steep hill
+// they went out and in faster than the side does, in blades.
+inline constexpr double STAND_SLOPE = 1.2; // The small blocks stand out as on a hill this steep at most: on steeper they were pillars.
+inline constexpr double BACK = 0.45; // Of its size: how much farther a block goes on up the hill. A crack behind it left slivers of it standing as spikes.
 inline constexpr double STEEPEST_MAP = 4.0; // Rise over run of the steepest hill reckoned with below.
 
 // The most they raise the ground over the highest of the map round it, and the most they lower it under the lowest, m: a block stands on
@@ -149,6 +152,7 @@ inline double fract(const double p_x) {
 inline double stack(const PlanetMacroMapData &p_map, const double p_height_scale, const double p_radius, const Vector3 &p_q, const Vector3 &p_d,
 		const Vector3 &p_rise, const double p_slope, const double p_cut, const double p_size, const double p_up, const uint32_t p_salt, double p_best) {
 	static constexpr double SIX[6][2] = { { 1.0, 0.0 }, { 0.5, 0.866 }, { -0.5, 0.866 }, { -1.0, 0.0 }, { -0.5, -0.866 }, { 0.5, -0.866 } };
+	static constexpr double CORNER[6][2] = { { 0.866, 0.5 }, { 0.0, 1.0 }, { -0.866, 0.5 }, { -0.866, -0.5 }, { 0.0, -1.0 }, { 0.866, -0.5 } };
 	const Shape &s = shape;
 	const int64_t bx = int64_t(Math::floor(double(p_q.x) / p_size));
 	const int64_t by = int64_t(Math::floor(double(p_q.y) / p_size));
@@ -186,6 +190,8 @@ inline double stack(const PlanetMacroMapData &p_map, const double p_height_scale
 		const Vector3 t2 = at.cross(t1).normalized();
 		const double p1 = off.dot(t1);
 		const double p2 = off.dot(t2);
+		const double up1 = double(p_rise.dot(t1)) / MAX(p_slope, 1e-6);
+		const double up2 = double(p_rise.dot(t2)) / MAX(p_slope, 1e-6);
 		const auto lower = [&is](const double p_z, const double p_round) {
 			const double near = MAX(p_round - Math::abs(is - p_z), 0.0) / p_round;
 			is = MIN(is, p_z) - 0.25 * near * near * p_round;
@@ -195,15 +201,21 @@ inline double stack(const PlanetMacroMapData &p_map, const double p_height_scale
 			const double m1 = fract(r[1] * 11.0 + r2[2] * 5.0 + j * 0.755);
 			const double m2 = fract(r[2] * 13.0 + r2[3] * 5.0 + j * 0.570);
 			const double m3 = fract(r[3] * 17.0 + r2[0] * 5.0 + j * 0.382);
-			const double far = p1 * (SIX[j][0] + (m0 - 0.5) * 1.2 * s.irregular) + p2 * (SIX[j][1] + (m1 - 0.5) * 1.2 * s.irregular);
+			const double way1 = SIX[j][0] + (m0 - 0.5) * 0.9 * s.irregular;
+			const double way2 = SIX[j][1] + (m1 - 0.5) * 0.9 * s.irregular;
+			const double far = p1 * way1 + p2 * way2 - BACK * p_size * MAX(way1 * up1 + way2 * up2, 0.0);
 			const double wide = p_size * (0.34 + 0.22 * m2) * (1.0 - 0.5 * s.gap);
 			double slope = 0.8 + 1.4 * m1 + s.tread * p_slope;
 			lower(top - slope * (far - wide * (0.3 + m3 + 1.2 * (1.0 - s.bevel)) - p_cut), slope * s.edge);
 			slope = steep * (1.0 + (m0 - 0.4) * s.lean);
 			lower(top - slope * (far - wide - p_cut), slope * s.edge);
+			// No corner far out: where two sides met at a sharp angle it stood up as a fin.
+			const double at_corner = p1 * CORNER[j][0] + p2 * CORNER[j][1] - BACK * p_size * MAX(CORNER[j][0] * up1 + CORNER[j][1] * up2, 0.0);
+			lower(top - steep * (at_corner - (0.46 + 0.08 * m3) * p_size * (1.0 - 0.5 * s.gap) - p_cut), steep * s.edge);
 		}
-		// None reaches out of the cells looked through.
-		is = MIN(is, top - 20.0 * (double(off.length()) - 0.75 * p_size));
+		// Nor does one reach out of the cells looked through.
+		const double far = double(off.length());
+		is = MIN(is, top - 20.0 * (far - 0.8 * p_size));
 		const double near = MAX(0.05 - Math::abs(is - p_best), 0.0) / 0.05;
 		p_best = MAX(p_best, is) + 0.25 * near * near * 0.05;
 	}
@@ -264,8 +276,8 @@ inline double offset(const PlanetMacroMapData &p_map, const double p_height_scal
 	// Between them all, the hill, sunk.
 	double is = ground - 0.35 * s * c.middle;
 	is = stack(p_map, p_height_scale, p_radius, q, p_d, rise, s, cut, c.large, -s * c.sunk * c.large, 51u, is);
-	is = stack(p_map, p_height_scale, p_radius, q, p_d, rise, s, cut, c.middle, s * (c.stand - c.sunk) * c.middle, 101u, is);
-	is = stack(p_map, p_height_scale, p_radius, q, p_d, rise, s, 0.5 * cut, c.small_ones, s * (c.stand - c.sunk) * c.small_ones, 151u, is);
+	is = stack(p_map, p_height_scale, p_radius, q, p_d, rise, s, cut, c.middle, (s * (c.stand - c.sunk)) * c.middle, 101u, is);
+	is = stack(p_map, p_height_scale, p_radius, q, p_d, rise, s, 0.5 * cut, c.small_ones, MIN(s, STAND_SLOPE) * (c.stand - c.sunk) * c.small_ones, 151u, is);
 	return (is - h) * share;
 }
 
