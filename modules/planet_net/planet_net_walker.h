@@ -758,11 +758,25 @@ struct Walker {
 		return p_on;
 	}
 
+	// Whether all of the way from a to b is over the highest the terrain can be (the field's own bound, a metre to spare): there is
+	// nothing analytic to meet there. A crosshair's line from a ship's deck is 190 chords at 32 looks at the field each, 12 ms a tick
+	// of them two kilometres over the highest peak.
+	bool over_all_ground(const Vector3 &p_from, const Vector3 &p_to) const {
+		if (!use_terrain || on_box || !shell_centres.is_empty()) {
+			return false;
+		}
+		const double top = (field.is_valid() ? double(field->get_max_radius()) : radius) + 1.0;
+		const Vector3 way = p_to - p_from;
+		const double length2 = way.length_squared();
+		const double nearest = length2 > 0.0 ? CLAMP(-p_from.dot(way) / length2, 0.0, 1.0) : 0.0;
+		return (p_from + way * nearest).length_squared() > top * top;
+	}
+
 	// The first analytic surface from a (outside) toward b: marched, then bisected. The march step is a
 	// sixteenth of the way, between 5 cm and 50 cm, so short probes find thin shells from their near side
 	// and long casts stay affordable. False if a starts inside.
 	bool analytic_cast(const Vector3 &p_from, const Vector3 &p_to, Vector3 &r_on) const {
-		if (!has_analytic() || inside(p_from)) {
+		if (!has_analytic() || over_all_ground(p_from, p_to) || inside(p_from)) {
 			return false;
 		}
 		const double length = (p_to - p_from).length();
