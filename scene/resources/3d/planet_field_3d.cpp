@@ -106,23 +106,37 @@ real_t PlanetField3D::get_gain() const {
 
 void PlanetField3D::set_cliff_shape(const PackedFloat32Array &p_shape) {
 	constexpr int COUNT = sizeof(PlanetCliff::Shape) / sizeof(double);
-	ERR_FAIL_COND_MSG(p_shape.size() != COUNT, "PlanetField3D::set_cliff_shape takes 24 numbers.");
-	PlanetCliff::Shape shape;
-	double *to = &shape.large;
-	for (int i = 0; i < COUNT; ++i) {
-		ERR_FAIL_COND_MSG(!Math::is_finite(p_shape[i]), "PlanetField3D::set_cliff_shape: a number is out of range.");
-		to[i] = p_shape[i];
+	const int sets = p_shape.size() / COUNT;
+	ERR_FAIL_COND_MSG(p_shape.is_empty() || p_shape.size() % COUNT != 0 || sets > PlanetCliff::MAX_SETS,
+			"PlanetField3D::set_cliff_shape takes 24 numbers for each biome's set, 16 sets at most.");
+	PlanetCliff::Shape shapes[PlanetCliff::MAX_SETS];
+	bool varied = false;
+	for (int n = 0; n < PlanetCliff::MAX_SETS; ++n) {
+		const int from = n < sets ? n : 0; // One not given is as the first.
+		PlanetCliff::Shape &shape = shapes[n];
+		double *to = &shape.large;
+		for (int i = 0; i < COUNT; ++i) {
+			to[i] = p_shape[from * COUNT + i];
+			ERR_FAIL_COND_MSG(!Math::is_finite(to[i]), "PlanetField3D::set_cliff_shape: a number is out of range.");
+			varied |= p_shape[from * COUNT + i] != p_shape[i];
+		}
+		ERR_FAIL_COND_MSG(shape.large < 4.0 || shape.middle < 4.0 || shape.small_ones < 2.0 || shape.cut_wide < 1.0 || shape.edge < 0.01 || shape.face < 0.5,
+				"PlanetField3D::set_cliff_shape: a number is out of range.");
 	}
-	ERR_FAIL_COND_MSG(shape.large < 4.0 || shape.middle < 4.0 || shape.small_ones < 2.0 || shape.cut_wide < 1.0 || shape.edge < 0.01 || shape.face < 0.5,
-			"PlanetField3D::set_cliff_shape: a number is out of range.");
-	PlanetCliff::shape = shape;
+	for (int n = 0; n < PlanetCliff::MAX_SETS; ++n) {
+		PlanetCliff::shapes[n] = shapes[n];
+	}
+	PlanetCliff::varied = varied;
+	++PlanetCliff::stamp;
 }
 
 PackedFloat32Array PlanetField3D::get_cliff_shape() {
 	PackedFloat32Array out;
-	const double *from = &PlanetCliff::shape.large;
-	for (size_t i = 0; i < sizeof(PlanetCliff::Shape) / sizeof(double); ++i) {
-		out.push_back(from[i]);
+	for (int n = 0; n < PlanetCliff::MAX_SETS; ++n) {
+		const double *from = &PlanetCliff::shapes[n].large;
+		for (size_t i = 0; i < sizeof(PlanetCliff::Shape) / sizeof(double); ++i) {
+			out.push_back(from[i]);
+		}
 	}
 	return out;
 }
@@ -141,8 +155,7 @@ PackedFloat32Array PlanetField3D::get_cliff_shares(const PackedVector3Array &p_d
 		const Vector3 e2 = d.cross(e1);
 		for (int k = 0; k < 9; ++k) {
 			const Vector3 at = (d + (e1 * double(k % 3 - 1) + e2 * double(k / 3 - 1)) * (p_reach / data.base_radius)).normalized();
-			double h, ground, slope;
-			w[n] = MAX(w[n], float(PlanetCliff::share_at(*data.macro_map, data.macro_height_scale, data.base_radius, at, data.cliff_strength, h, ground, slope)));
+			w[n] = MAX(w[n], float(PlanetCliff::share_at(*data.macro_map, data.biomes, data.macro_height_scale, data.base_radius, at, data.cliff_strength)));
 		}
 	}
 	return out;
@@ -510,6 +523,7 @@ void PlanetField3D::use_default_biomes() {
 		profile->set_plateau_strength(e.plateau_strength);
 		profile->set_landform_strength(e.landform_strength);
 		profile->set_hill_strength(e.hill_strength);
+		profile->set_cliff_set(e.cliff_set);
 		profile->set_shape_standard(e.shape.standard);
 		profile->set_shape_billow(e.shape.billow);
 		profile->set_shape_ridged(e.shape.ridged);

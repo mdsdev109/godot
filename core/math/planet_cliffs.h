@@ -50,8 +50,8 @@
 // radius, a quarter of a metre at Earth's. For small planets.
 namespace PlanetCliff {
 
-// The numbers, one set for every planet, in the order planet-demo's cliff_shape.gd has them (PlanetField3D::set_cliff_shape),
-// where a DM's sliders change them. Set while nothing evaluates a field, or a few points come out of the old and the new.
+// The numbers, a set for each biome (PlanetBiomeProfileData::cliff_set), in the order planet-demo's cliff_shape.gd has them
+// (PlanetField3D::set_cliff_shape), where a DM's sliders change them. Set while nothing evaluates a field, or a few points come out of the old and the new.
 struct Shape {
 	double large = 85.0; // m across: the large blocks,
 	double middle = 42.0; // the middle ones
@@ -76,7 +76,10 @@ struct Shape {
 };
 static_assert(sizeof(Shape) == 24 * sizeof(double));
 
-inline Shape shape;
+inline constexpr int MAX_SETS = 16;
+inline Shape shapes[MAX_SETS];
+inline uint64_t stamp = 0; // Counts the times they were set: a collider keeps bounds made from them (JoltPlanetShape3D::set_data).
+inline bool varied = false; // Whether any two of them differ: where none do, no biome is asked for.
 
 inline constexpr double ARM = 40.0; // m: the ground's height and slope are of nine points this far round, four,
 inline constexpr double ARM_BETWEEN = 22.0; // and four between them.
@@ -86,22 +89,39 @@ inline constexpr double EDGE_SOLID = 0.3; // of that as they stand. All of it sa
 inline constexpr double TREAD_SLOPE = 0.5; // A top slopes as on a hill this steep at most: on steeper they were too steep to be anything but rock.
 inline constexpr double STAND_SLOPE = 1.2; // The small blocks stand out as on a hill this steep at most: on steeper they were pillars.
 inline constexpr double BACK = 0.45; // Of its size: how much farther a block goes on up the hill. A crack behind it left slivers of it standing as spikes.
+inline constexpr double BORDER_SLOPE = 0.05; // The most, a metre, that one biome's cliffs go over into the next's.
 inline constexpr double STEEPEST_MAP = 4.0; // Rise over run of the steepest hill reckoned with below.
 
 // The most they raise the ground over the highest of the map round it, and the most they lower it under the lowest, m: a block stands on
 // the map at its own middle, up to its size away.
-inline double max_rise() {
-	const Shape &c = shape;
+inline double max_rise_of(const Shape &c) {
 	return c.large * (c.tread * TREAD_SLOPE + 1.42 * c.tilt + STEEPEST_MAP * (MAX(c.stand, 0.0) + MAX(-c.sunk, 0.0))) + c.stagger + 2.2 * c.cuts;
 }
+inline double max_rise() {
+	double most = max_rise_of(shapes[0]);
+	for (int i = 1; varied && i < MAX_SETS; ++i) {
+		most = MAX(most, max_rise_of(shapes[i]));
+	}
+	return most;
+}
 inline double max_fall() {
-	const Shape &c = shape;
-	return 0.35 * STEEPEST_MAP * c.middle;
+	double most = shapes[0].middle;
+	for (int i = 1; varied && i < MAX_SETS; ++i) {
+		most = MAX(most, shapes[i].middle);
+	}
+	return 0.35 * STEEPEST_MAP * most;
 }
 // How steep they are at most, m a metre, over ground of `p_ground`: a side, or the cone none reaches out of.
-inline double max_slope(const double p_ground) {
-	const Shape &c = shape;
+inline double max_slope_of(const Shape &c, const double p_ground) {
 	return MAX(20.0, MAX(c.face, 2.0 * p_ground) * (1.0 + 0.6 * c.lean) * (1.0 + 0.85 * c.irregular + 7.4 * c.cuts / c.cut_wide * (1.0 + DEEP * p_ground))) + p_ground;
+}
+
+inline double max_slope(const double p_ground) {
+	double most = max_slope_of(shapes[0], p_ground);
+	for (int i = 1; varied && i < MAX_SETS; ++i) {
+		most = MAX(most, max_slope_of(shapes[i], p_ground));
+	}
+	return varied ? most + BORDER_SLOPE * (max_rise() + max_fall()) : most;
 }
 
 inline void hash4(const int64_t p_x, const int64_t p_y, const int64_t p_z, const uint32_t p_salt, double r_out[4]) {
@@ -155,19 +175,24 @@ inline double fract(const double p_x) {
 	return p_x - Math::floor(p_x);
 }
 
+// The level way at `p_d` the ground's slope and a block's tilt are reckoned along. The same rule everywhere but at the very poles: with
+// another past 64 degrees north and south, every block on that circle was cut in two there, metres apart.
+inline Vector3 level_at(const Vector3 &p_d) {
+	return (Math::abs(p_d.x) + Math::abs(p_d.z) > 1e-6 * p_d.length() ? Vector3(-p_d.z, 0.0, p_d.x) : Vector3(1, 0, 0)).normalized();
+}
+
 // The higher of `p_best` and the blocks `p_size` m across at `p_q`. `p_rise` the hill's slope there, along the ground; `p_up` m higher
 // than on the hill.
-inline double stack(const PlanetMacroMapData &p_map, const double p_height_scale, const double p_radius, const Vector3 &p_q, const Vector3 &p_d,
+inline double stack(const Shape &s, const PlanetMacroMapData &p_map, const double p_height_scale, const double p_radius, const Vector3 &p_q, const Vector3 &p_d,
 		const Vector3 &p_rise, const double p_slope, const double p_cut, const double p_size, const double p_up, const uint32_t p_salt, double p_best) {
 	static constexpr double SIX[6][2] = { { 1.0, 0.0 }, { 0.5, 0.866 }, { -0.5, 0.866 }, { -1.0, 0.0 }, { -0.5, -0.866 }, { 0.5, -0.866 } };
 	static constexpr double CORNER[6][2] = { { 0.866, 0.5 }, { 0.0, 1.0 }, { -0.866, 0.5 }, { -0.866, -0.5 }, { 0.0, -1.0 }, { 0.866, -0.5 } };
-	const Shape &s = shape;
 	const int64_t bx = int64_t(Math::floor(double(p_q.x) / p_size));
 	const int64_t by = int64_t(Math::floor(double(p_q.y) / p_size));
 	const int64_t bz = int64_t(Math::floor(double(p_q.z) / p_size));
 	const double steep = MAX(s.face, 2.0 * p_slope);
 	const double edge = MAX(s.edge * EDGE_SOLID, 1e-3);
-	const Vector3 e1 = p_d.cross(Math::abs(p_d.y) < 0.9 ? Vector3(0, 1, 0) : Vector3(1, 0, 0)).normalized();
+	const Vector3 e1 = level_at(p_d);
 	const Vector3 e2 = p_d.cross(e1);
 	// One that is under another by more than this shows nowhere: not where the two meet either.
 	constexpr double UNDER = 0.05;
@@ -190,9 +215,13 @@ inline double stack(const PlanetMacroMapData &p_map, const double p_height_scale
 		}
 		double r2[4];
 		hash4(cx, cy, cz, p_salt + 1u, r2);
+		// Tilted along its own middle's level ways.
+		const Vector3 b1 = level_at(at);
+		const Vector3 b2 = (at / r_at).cross(b1);
 		// It stands on the hill at its own middle, the same wherever it is asked from.
 		const double top = p_height_scale * (double(p_map.sample(at / r_at).height) - 0.5) + p_up + (r[3] * 2.0 - 1.0) * s.stagger * p_size / s.large;
-		double is = top + s.tread * MIN(1.0, TREAD_SLOPE / MAX(p_slope, 1e-6)) * p_rise.dot(off) + ((r2[0] - 0.5) * o1 + (r2[1] - 0.5) * o2) * 2.0 * s.tilt;
+		double is = top + s.tread * MIN(1.0, TREAD_SLOPE / MAX(p_slope, 1e-6)) * p_rise.dot(off) +
+				double(((r2[0] - 0.5) * b1 + (r2[1] - 0.5) * b2).dot(off)) * 2.0 * s.tilt;
 		if (is < p_best - UNDER) {
 			continue;
 		}
@@ -233,12 +262,10 @@ inline double stack(const PlanetMacroMapData &p_map, const double p_height_scale
 	return p_best;
 }
 
-// How much the ground is cliff at `p_d`, 0 to 1, of the map alone, and its height and slope there over 80 m. `p_strength` the
-// planet's and the plan's freedom there, together. `p_h` the map's height there.
-inline double share_at(const PlanetMacroMapData &p_map, const double p_height_scale, const double p_radius, const Vector3 &p_d,
-		const double p_strength, double &r_h, double &r_ground, double &r_slope, Vector3 *r_rise = nullptr) {
-	// The ground, its height and its slope, over 80 m, from the map alone.
-	const Vector3 e1 = p_d.cross(Math::abs(p_d.y) < 0.9 ? Vector3(0, 1, 0) : Vector3(1, 0, 0)).normalized();
+// How the ground lies at `p_d`, of the map alone: the map's height there (`r_h`), and its height and slope over 80 m.
+inline void lie(const PlanetMacroMapData &p_map, const double p_height_scale, const double p_radius, const Vector3 &p_d,
+		double &r_h, double &r_ground, double &r_slope, Vector3 &r_rise) {
+	const Vector3 e1 = level_at(p_d);
 	const Vector3 e2 = p_d.cross(e1);
 	const double h = p_height_scale * (double(p_map.sample(p_d).height) - 0.5);
 	double sum = h;
@@ -253,23 +280,80 @@ inline double share_at(const PlanetMacroMapData &p_map, const double p_height_sc
 		rise1 += o1 * is;
 		rise2 += o2 * is;
 	}
-	const double s = Math::sqrt(rise1 * rise1 + rise2 * rise2) / (2.0 * ARM * ARM + 4.0 * ARM_BETWEEN * ARM_BETWEEN);
+	constexpr double OVER = 2.0 * ARM * ARM + 4.0 * ARM_BETWEEN * ARM_BETWEEN;
 	r_h = h;
 	r_ground = sum / 9.0;
-	r_slope = s;
-	if (r_rise) {
-		*r_rise = (e1 * rise1 + e2 * rise2) / (2.0 * ARM * ARM + 4.0 * ARM_BETWEEN * ARM_BETWEEN);
+	r_slope = Math::sqrt(rise1 * rise1 + rise2 * rise2) / OVER;
+	r_rise = (e1 * rise1 + e2 * rise2) / OVER;
+}
+
+// How much ground of slope `p_slope` is cliff by `c`, 0 to 1.
+inline double share_of(const Shape &c, const double p_slope) {
+	const double x = CLAMP((p_slope - c.slope_from) / (MAX(c.slope_whole - c.slope_from, 1e-3)), 0.0, 1.0);
+	return x * x * (3.0 - 2.0 * x);
+}
+
+// Whose cliffs stand at `p_d`: for each set how much of it, summing to 1. One biome's but near a border, where they go over from
+// one's to the next's -- each made whole by its own numbers and the heights mixed, as blocks of two sizes cannot be.
+inline void sets_at(const PlanetMacroMapData &p_map, const PlanetBiomeTable &p_biomes, const Vector3 &p_d, double r_much[MAX_SETS]) {
+	for (int i = 0; i < MAX_SETS; ++i) {
+		r_much[i] = 0.0;
 	}
-	if (s <= shape.slope_from) {
-		return 0.0;
+	if (!varied || p_biomes.count <= 0) {
+		r_much[0] = 1.0;
+		return;
 	}
-	const double x = CLAMP((s - shape.slope_from) / (MAX(shape.slope_whole - shape.slope_from, 1e-3)), 0.0, 1.0);
-	return x * x * (3.0 - 2.0 * x) * MIN(p_strength, 1.0);
+	const PlanetMacroSample is = p_map.sample(p_d);
+	double weight[PlanetBiomeTable::MAX_BIOMES];
+	double most = 0.0;
+	int nearest = 0;
+	double near = 1e30;
+	for (int i = 0; i < p_biomes.count; ++i) {
+		const double dt = double(is.temperature) - double(p_biomes.entries[i].anchor_temperature);
+		const double dm = double(is.moisture) - double(p_biomes.entries[i].anchor_moisture);
+		const double far = dt * dt + dm * dm;
+		const double t = MAX(1.0 - far / (double(p_biomes.kernel_radius) * double(p_biomes.kernel_radius)), 0.0);
+		weight[i] = t * t;
+		most = MAX(most, weight[i]);
+		if (far < near) {
+			near = far;
+			nearest = i;
+		}
+	}
+	if (most <= 0.0) {
+		weight[nearest] = most = 1.0;
+	}
+	double sum = 0.0;
+	for (int i = 0; i < p_biomes.count; ++i) {
+		const double much = MAX(weight[i] / most - 0.25, 0.0);
+		weight[i] = much * much;
+		sum += weight[i];
+	}
+	for (int i = 0; i < p_biomes.count; ++i) {
+		r_much[CLAMP(p_biomes.entries[i].cliff_set, 0, MAX_SETS - 1)] += weight[i] / sum;
+	}
+}
+
+// How much the ground is cliff at `p_d`, 0 to 1. `p_strength` the planet's and the plan's freedom there, together.
+inline double share_at(const PlanetMacroMapData &p_map, const PlanetBiomeTable &p_biomes, const double p_height_scale,
+		const double p_radius, const Vector3 &p_d, const double p_strength) {
+	double h = 0.0;
+	double ground = 0.0;
+	double slope = 0.0;
+	Vector3 rise;
+	lie(p_map, p_height_scale, p_radius, p_d, h, ground, slope, rise);
+	double much[MAX_SETS];
+	sets_at(p_map, p_biomes, p_d, much);
+	double share = 0.0;
+	for (int i = 0; i < MAX_SETS; ++i) {
+		share += much[i] > 0.0 ? much[i] * share_of(shapes[i], slope) : 0.0;
+	}
+	return share * MIN(p_strength, 1.0);
 }
 
 // What the cliffs add to the ground's height at `p_d`, m.
-inline double offset(const PlanetMacroMapData &p_map, const double p_height_scale, const double p_radius, const Vector3 &p_d,
-		const double p_strength) {
+inline double offset(const PlanetMacroMapData &p_map, const PlanetBiomeTable &p_biomes, const double p_height_scale, const double p_radius,
+		const Vector3 &p_d, const double p_strength) {
 	if (p_strength <= 0.0) {
 		return 0.0;
 	}
@@ -277,19 +361,26 @@ inline double offset(const PlanetMacroMapData &p_map, const double p_height_scal
 	double ground = 0.0;
 	double s = 0.0;
 	Vector3 rise;
-	const double share = share_at(p_map, p_height_scale, p_radius, p_d, p_strength, h, ground, s, &rise);
-	if (share <= 0.0) {
-		return 0.0;
-	}
-	const Shape &c = shape;
+	lie(p_map, p_height_scale, p_radius, p_d, h, ground, s, rise);
+	double much[MAX_SETS];
+	sets_at(p_map, p_biomes, p_d, much);
 	const Vector3 q = p_d * p_radius;
-	const double cut = c.cuts > 0.0 ? cuts_at(q + p_d * (DEEP * ground), c.cuts, c.cut_wide) : 0.0;
-	// Between them all, the hill, sunk.
-	double is = ground - 0.35 * s * c.middle;
-	is = stack(p_map, p_height_scale, p_radius, q, p_d, rise, s, cut, c.large, -s * c.sunk * c.large, 51u, is);
-	is = stack(p_map, p_height_scale, p_radius, q, p_d, rise, s, cut, c.middle, (s * (c.stand - c.sunk)) * c.middle, 101u, is);
-	is = stack(p_map, p_height_scale, p_radius, q, p_d, rise, s, 0.5 * cut, c.small_ones, MIN(s, STAND_SLOPE) * (c.stand - c.sunk) * c.small_ones, 151u, is);
-	return (is - h) * share;
+	double sum = 0.0;
+	for (int i = 0; i < MAX_SETS; ++i) {
+		const Shape &c = shapes[i];
+		const double share = much[i] > 0.0 ? much[i] * share_of(c, s) : 0.0;
+		if (share <= 0.0) {
+			continue;
+		}
+		const double cut = c.cuts > 0.0 ? cuts_at(q + p_d * (DEEP * ground), c.cuts, c.cut_wide) : 0.0;
+		// Between them all, the hill, sunk.
+		double is = ground - 0.35 * s * c.middle;
+		is = stack(c, p_map, p_height_scale, p_radius, q, p_d, rise, s, cut, c.large, -s * c.sunk * c.large, 51u, is);
+		is = stack(c, p_map, p_height_scale, p_radius, q, p_d, rise, s, cut, c.middle, (s * (c.stand - c.sunk)) * c.middle, 101u, is);
+		is = stack(c, p_map, p_height_scale, p_radius, q, p_d, rise, s, 0.5 * cut, c.small_ones, MIN(s, STAND_SLOPE) * (c.stand - c.sunk) * c.small_ones, 151u, is);
+		sum += (is - h) * share;
+	}
+	return sum * MIN(p_strength, 1.0);
 }
 
 } // namespace PlanetCliff

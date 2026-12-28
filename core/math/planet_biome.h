@@ -499,6 +499,7 @@ struct PlanetBiomeProfileData {
 	float plateau_strength = 0.f; // 0 has no plateaus; 1 raises each plateau level by the full height.
 	float landform_strength = 0.f; // Scales the major landforms (ranges, massifs, volcanoes, mesas).
 	float hill_strength = 0.f; // Scales the minor landforms (hills, buttes, knolls).
+	int cliff_set = 0; // Which of the cliffs' sets of numbers its cliffs are made by (PlanetCliff::shapes).
 	PlanetHashNoise::ShapeMix shape;
 
 	// Which surface material this biome wears, on flat ground and on cliffs.

@@ -431,7 +431,7 @@ struct PlanetFieldData {
 			return 0.0;
 		}
 		const double freedom = plan_freedom ? double(macro_map->sample(p_unit_dir).weirdness) : 1.0;
-		return left * PlanetCliff::offset(*macro_map, macro_height_scale, base_radius, p_unit_dir, cliff_strength * MIN(freedom, 1.0));
+		return left * PlanetCliff::offset(*macro_map, biomes, macro_height_scale, base_radius, p_unit_dir, cliff_strength * MIN(freedom, 1.0));
 	}
 
 	// Height the landforms add at a point, given the blended landform and hill strengths.
@@ -894,7 +894,7 @@ inline bool planet_field_equal(const PlanetFieldData &a, const PlanetFieldData &
 				x.shape.standard != y.shape.standard || x.shape.billow != y.shape.billow ||
 				x.shape.ridged != y.shape.ridged || x.terrace_strength != y.terrace_strength ||
 				x.plateau_strength != y.plateau_strength || x.landform_strength != y.landform_strength ||
-				x.hill_strength != y.hill_strength) {
+				x.hill_strength != y.hill_strength || x.cliff_set != y.cliff_set) {
 			return false;
 		}
 	}
