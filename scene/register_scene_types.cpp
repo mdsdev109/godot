@@ -372,6 +372,7 @@
 #include "scene/resources/3d/primitive_meshes.h"
 #include "scene/resources/3d/separation_ray_shape_3d.h"
 #include "scene/resources/3d/planet_biome_3d.h"
+#include "scene/resources/3d/planet_tree_3d.h"
 #include "scene/resources/3d/planet_cliff_skin_3d.h"
 #include "scene/resources/3d/planet_field_3d.h"
 #include "scene/resources/3d/planet_height_edits_3d.h"
@@ -915,6 +916,8 @@ void register_scene_types() {
 #ifndef PHYSICS_3D_DISABLED
 	GDREGISTER_ABSTRACT_CLASS(Shape3D);
 	GDREGISTER_CLASS(SeparationRayShape3D);
+	PlanetTree3D::register_settings();
+	GDREGISTER_CLASS(PlanetTree3D);
 	GDREGISTER_CLASS(PlanetBiomeProfile3D);
 	GDREGISTER_CLASS(PlanetMacroMap3D);
 	GDREGISTER_CLASS(PlanetField3D);

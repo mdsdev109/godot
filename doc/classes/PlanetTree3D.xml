@@ -1,0 +1,76 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<class name="PlanetTree3D" inherits="Resource" api_type="core" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:noNamespaceSchemaLocation="../class.xsd">
+	<brief_description>
+		A kind of tree that may grow in a planet's biomes.
+	</brief_description>
+	<description>
+		Its trunk's and foliage's shapes are its models'; its trunk's and foliage's materials are picked by each planet from the ones it allows. What there is to choose from are lists in the project settings, under [code]planets/trees[/code]. List it in [member PlanetBiomeProfile3D.trees] or [member PlanetBiomeProfile3D.giant_trees] for it to grow.
+	</description>
+	<tutorials>
+	</tutorials>
+	<members>
+		<member name="far_distance" type="Vector2" setter="set_far_distance" getter="get_far_distance" default="Vector2(0, 0)">
+			Where a giant begins to go from sight, and is gone. Zero for a tree drawn as the others are.
+		</member>
+		<member name="foliage_materials" type="PackedStringArray" setter="set_foliage_materials" getter="get_foliage_materials" default="PackedStringArray()">
+			What its foliage may be made of. "leaf" takes the colour of the ground's own plants, a little of its own on each planet; the others have a colour of their own. A planet picks one of them for it.
+		</member>
+		<member name="foliage_type" type="String" setter="set_foliage_type" getter="get_foliage_type" default="&quot;&quot;">
+			The shape its foliage grows in; "none" for a tree with no leaves.
+		</member>
+		<member name="height" type="Vector2" setter="set_height" getter="get_height" default="Vector2(6, 12)">
+			The least and the most a grown one stands.
+		</member>
+		<member name="impostor_far_px" type="float" setter="set_impostor_far_px" getter="get_impostor_far_px" default="16.0">
+			How many pixels tall it is drawn when its pictures are taken from their smaller copies.
+		</member>
+		<member name="impostor_px" type="int" setter="set_impostor_px" getter="get_impostor_px" default="192">
+			The size of each of the pictures it is drawn with from far off. Memory goes by its square.
+		</member>
+		<member name="leaf_texture" type="String" setter="set_leaf_texture" getter="get_leaf_texture" default="&quot;&quot;">
+			The picture of its leaves.
+		</member>
+		<member name="leaf_texture_mean" type="float" setter="set_leaf_texture_mean" getter="get_leaf_texture_mean" default="0.057">
+			The mean value of [member leaf_texture], linear.
+		</member>
+		<member name="leaf_variation" type="float" setter="set_leaf_variation" getter="get_leaf_variation" default="1.0">
+			How much the green of one of these trees differs from the next.
+		</member>
+		<member name="model_height" type="float" setter="set_model_height" getter="get_model_height" default="8.0">
+			How tall the models are as they were made.
+		</member>
+		<member name="models" type="PackedStringArray" setter="set_models" getter="get_models" default="PackedStringArray()">
+			Its models. Each tree that stands is one of them.
+		</member>
+		<member name="near_distance" type="Vector2" setter="set_near_distance" getter="get_near_distance" default="Vector2(0, 0)">
+			Where a giant goes from its model to its picture: begins to, has. Zero for a tree drawn as the others are.
+		</member>
+		<member name="root_spread" type="float" setter="set_root_spread" getter="get_root_spread" default="0.0">
+			How far the roots of a giant spread on the model. Nothing else stands on them.
+		</member>
+		<member name="shadow_width" type="float" setter="set_shadow_width" getter="get_shadow_width" default="1.0">
+			How wide its shadow is from far off, of its crown's width.
+		</member>
+		<member name="stump_radius" type="float" setter="set_stump_radius" getter="get_stump_radius" default="0.42">
+			The stump's radius on the model.
+		</member>
+		<member name="stumps" type="String" setter="set_stumps" getter="get_stumps" default="&quot;&quot;">
+			The stumps it leaves.
+		</member>
+		<member name="trunk_height" type="float" setter="set_trunk_height" getter="get_trunk_height" default="2.6">
+			How far up the model the trunk is that wide.
+		</member>
+		<member name="trunk_materials" type="PackedStringArray" setter="set_trunk_materials" getter="get_trunk_materials" default="PackedStringArray()">
+			The barks it may have. A planet picks one of them for it.
+		</member>
+		<member name="trunk_radius" type="float" setter="set_trunk_radius" getter="get_trunk_radius" default="0.4">
+			The trunk's radius on the model.
+		</member>
+		<member name="trunk_style" type="String" setter="set_trunk_style" getter="get_trunk_style" default="&quot;&quot;">
+			The shape of its trunk. With [member foliage_type] it is what [member models] are models of: any other pairing is another tree, with models of its own.
+		</member>
+		<member name="trunk_tint" type="Color" setter="set_trunk_tint" getter="get_trunk_tint" default="Color(1, 1, 1, 1)">
+			What its bark is multiplied by, whichever it is. May be over 1.
+		</member>
+	</members>
+</class>

@@ -81,6 +81,151 @@ void PlanetBiomeProfile3D::set_cliff_material(int p_v) {
 }
 int PlanetBiomeProfile3D::get_cliff_material() const { return data.cliff_material; }
 
+void PlanetBiomeProfile3D::_validate_property(PropertyInfo &p_property) const {
+	Resource::_validate_property(p_property);
+	if (p_property.name == "terrain_shape") {
+		PlanetTree3D::hint_from_list(p_property, "planets/biomes/terrain_shapes");
+	} else if (p_property.name == "favoured_ores") {
+		PlanetTree3D::hint_from_list(p_property, "planets/biomes/ores");
+	}
+}
+
+void PlanetBiomeProfile3D::set_terrain_shape(const String &p_v) {
+	terrain_shape = p_v;
+	emit_changed();
+}
+String PlanetBiomeProfile3D::get_terrain_shape() const {
+	return terrain_shape;
+}
+
+void PlanetBiomeProfile3D::set_ground_tint(const Color &p_v) {
+	ground_tint = p_v;
+	emit_changed();
+}
+Color PlanetBiomeProfile3D::get_ground_tint() const {
+	return ground_tint;
+}
+
+void PlanetBiomeProfile3D::set_trees(const TypedArray<PlanetTree3D> &p_v) {
+	trees = p_v;
+	emit_changed();
+}
+TypedArray<PlanetTree3D> PlanetBiomeProfile3D::get_trees() const {
+	return trees;
+}
+
+void PlanetBiomeProfile3D::set_trees_picked(int p_v) {
+	trees_picked = CLAMP(p_v, int(1), int(16));
+	emit_changed();
+}
+int PlanetBiomeProfile3D::get_trees_picked() const {
+	return trees_picked;
+}
+
+void PlanetBiomeProfile3D::set_tree_density(real_t p_v) {
+	tree_density = CLAMP(p_v, real_t(0), real_t(1));
+	emit_changed();
+}
+real_t PlanetBiomeProfile3D::get_tree_density() const {
+	return tree_density;
+}
+
+void PlanetBiomeProfile3D::set_tree_clumping(real_t p_v) {
+	tree_clumping = CLAMP(p_v, real_t(0), real_t(1));
+	emit_changed();
+}
+real_t PlanetBiomeProfile3D::get_tree_clumping() const {
+	return tree_clumping;
+}
+
+void PlanetBiomeProfile3D::set_tree_clump_size(real_t p_v) {
+	tree_clump_size = MAX(p_v, real_t(20));
+	emit_changed();
+}
+real_t PlanetBiomeProfile3D::get_tree_clump_size() const {
+	return tree_clump_size;
+}
+
+void PlanetBiomeProfile3D::set_odd_coloured(real_t p_v) {
+	odd_coloured = CLAMP(p_v, real_t(0), real_t(1));
+	emit_changed();
+}
+real_t PlanetBiomeProfile3D::get_odd_coloured() const {
+	return odd_coloured;
+}
+
+void PlanetBiomeProfile3D::set_giant_trees(const TypedArray<PlanetTree3D> &p_v) {
+	giant_trees = p_v;
+	emit_changed();
+}
+TypedArray<PlanetTree3D> PlanetBiomeProfile3D::get_giant_trees() const {
+	return giant_trees;
+}
+
+void PlanetBiomeProfile3D::set_giant_trees_picked(int p_v) {
+	giant_trees_picked = CLAMP(p_v, int(1), int(16));
+	emit_changed();
+}
+int PlanetBiomeProfile3D::get_giant_trees_picked() const {
+	return giant_trees_picked;
+}
+
+void PlanetBiomeProfile3D::set_giant_odd_coloured(real_t p_v) {
+	giant_odd_coloured = CLAMP(p_v, real_t(0), real_t(1));
+	emit_changed();
+}
+real_t PlanetBiomeProfile3D::get_giant_odd_coloured() const {
+	return giant_odd_coloured;
+}
+
+void PlanetBiomeProfile3D::set_flowers(real_t p_v) {
+	flowers = CLAMP(p_v, real_t(0), real_t(1));
+	emit_changed();
+}
+real_t PlanetBiomeProfile3D::get_flowers() const {
+	return flowers;
+}
+
+void PlanetBiomeProfile3D::set_bushes(real_t p_v) {
+	bushes = CLAMP(p_v, real_t(0), real_t(1));
+	emit_changed();
+}
+real_t PlanetBiomeProfile3D::get_bushes() const {
+	return bushes;
+}
+
+void PlanetBiomeProfile3D::set_ferns(real_t p_v) {
+	ferns = CLAMP(p_v, real_t(0), real_t(1));
+	emit_changed();
+}
+real_t PlanetBiomeProfile3D::get_ferns() const {
+	return ferns;
+}
+
+void PlanetBiomeProfile3D::set_boulders(real_t p_v) {
+	boulders = CLAMP(p_v, real_t(0), real_t(1));
+	emit_changed();
+}
+real_t PlanetBiomeProfile3D::get_boulders() const {
+	return boulders;
+}
+
+void PlanetBiomeProfile3D::set_ore_amount(real_t p_v) {
+	ore_amount = CLAMP(p_v, real_t(0), real_t(1));
+	emit_changed();
+}
+real_t PlanetBiomeProfile3D::get_ore_amount() const {
+	return ore_amount;
+}
+
+void PlanetBiomeProfile3D::set_favoured_ores(const PackedStringArray &p_v) {
+	favoured_ores = p_v;
+	emit_changed();
+}
+PackedStringArray PlanetBiomeProfile3D::get_favoured_ores() const {
+	return favoured_ores;
+}
+
 void PlanetBiomeProfile3D::_bind_methods() {
 #define PB_BIND(name)                                                                             \
 	ClassDB::bind_method(D_METHOD("set_" #name, "value"), &PlanetBiomeProfile3D::set_##name);      \
@@ -105,11 +250,47 @@ void PlanetBiomeProfile3D::_bind_methods() {
 	PB_BIND(cliff_material)
 #undef PB_BIND
 
+	ClassDB::bind_method(D_METHOD("set_terrain_shape", "value"), &PlanetBiomeProfile3D::set_terrain_shape);
+	ClassDB::bind_method(D_METHOD("get_terrain_shape"), &PlanetBiomeProfile3D::get_terrain_shape);
+	ClassDB::bind_method(D_METHOD("set_ground_tint", "value"), &PlanetBiomeProfile3D::set_ground_tint);
+	ClassDB::bind_method(D_METHOD("get_ground_tint"), &PlanetBiomeProfile3D::get_ground_tint);
+	ClassDB::bind_method(D_METHOD("set_trees", "value"), &PlanetBiomeProfile3D::set_trees);
+	ClassDB::bind_method(D_METHOD("get_trees"), &PlanetBiomeProfile3D::get_trees);
+	ClassDB::bind_method(D_METHOD("set_trees_picked", "value"), &PlanetBiomeProfile3D::set_trees_picked);
+	ClassDB::bind_method(D_METHOD("get_trees_picked"), &PlanetBiomeProfile3D::get_trees_picked);
+	ClassDB::bind_method(D_METHOD("set_tree_density", "value"), &PlanetBiomeProfile3D::set_tree_density);
+	ClassDB::bind_method(D_METHOD("get_tree_density"), &PlanetBiomeProfile3D::get_tree_density);
+	ClassDB::bind_method(D_METHOD("set_tree_clumping", "value"), &PlanetBiomeProfile3D::set_tree_clumping);
+	ClassDB::bind_method(D_METHOD("get_tree_clumping"), &PlanetBiomeProfile3D::get_tree_clumping);
+	ClassDB::bind_method(D_METHOD("set_tree_clump_size", "value"), &PlanetBiomeProfile3D::set_tree_clump_size);
+	ClassDB::bind_method(D_METHOD("get_tree_clump_size"), &PlanetBiomeProfile3D::get_tree_clump_size);
+	ClassDB::bind_method(D_METHOD("set_odd_coloured", "value"), &PlanetBiomeProfile3D::set_odd_coloured);
+	ClassDB::bind_method(D_METHOD("get_odd_coloured"), &PlanetBiomeProfile3D::get_odd_coloured);
+	ClassDB::bind_method(D_METHOD("set_giant_trees", "value"), &PlanetBiomeProfile3D::set_giant_trees);
+	ClassDB::bind_method(D_METHOD("get_giant_trees"), &PlanetBiomeProfile3D::get_giant_trees);
+	ClassDB::bind_method(D_METHOD("set_giant_trees_picked", "value"), &PlanetBiomeProfile3D::set_giant_trees_picked);
+	ClassDB::bind_method(D_METHOD("get_giant_trees_picked"), &PlanetBiomeProfile3D::get_giant_trees_picked);
+	ClassDB::bind_method(D_METHOD("set_giant_odd_coloured", "value"), &PlanetBiomeProfile3D::set_giant_odd_coloured);
+	ClassDB::bind_method(D_METHOD("get_giant_odd_coloured"), &PlanetBiomeProfile3D::get_giant_odd_coloured);
+	ClassDB::bind_method(D_METHOD("set_flowers", "value"), &PlanetBiomeProfile3D::set_flowers);
+	ClassDB::bind_method(D_METHOD("get_flowers"), &PlanetBiomeProfile3D::get_flowers);
+	ClassDB::bind_method(D_METHOD("set_bushes", "value"), &PlanetBiomeProfile3D::set_bushes);
+	ClassDB::bind_method(D_METHOD("get_bushes"), &PlanetBiomeProfile3D::get_bushes);
+	ClassDB::bind_method(D_METHOD("set_ferns", "value"), &PlanetBiomeProfile3D::set_ferns);
+	ClassDB::bind_method(D_METHOD("get_ferns"), &PlanetBiomeProfile3D::get_ferns);
+	ClassDB::bind_method(D_METHOD("set_boulders", "value"), &PlanetBiomeProfile3D::set_boulders);
+	ClassDB::bind_method(D_METHOD("get_boulders"), &PlanetBiomeProfile3D::get_boulders);
+	ClassDB::bind_method(D_METHOD("set_ore_amount", "value"), &PlanetBiomeProfile3D::set_ore_amount);
+	ClassDB::bind_method(D_METHOD("get_ore_amount"), &PlanetBiomeProfile3D::get_ore_amount);
+	ClassDB::bind_method(D_METHOD("set_favoured_ores", "value"), &PlanetBiomeProfile3D::set_favoured_ores);
+	ClassDB::bind_method(D_METHOD("get_favoured_ores"), &PlanetBiomeProfile3D::get_favoured_ores);
+
 	ADD_GROUP("Climate Anchor", "anchor_");
 	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "anchor_temperature", PROPERTY_HINT_RANGE, "0,1,0.001"), "set_anchor_temperature", "get_anchor_temperature");
 	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "anchor_moisture", PROPERTY_HINT_RANGE, "0,1,0.001"), "set_anchor_moisture", "get_anchor_moisture");
 
 	ADD_GROUP("Terrain", "");
+	ADD_PROPERTY(PropertyInfo(Variant::STRING, "terrain_shape", PROPERTY_HINT_ENUM_SUGGESTION, ""), "set_terrain_shape", "get_terrain_shape");
 	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "base_elevation", PROPERTY_HINT_RANGE, "-4,4,0.001"), "set_base_elevation", "get_base_elevation");
 	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "amplitude_scale", PROPERTY_HINT_RANGE, "0,16,0.001"), "set_amplitude_scale", "get_amplitude_scale");
 	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "frequency_scale", PROPERTY_HINT_RANGE, "0.001,64,0.001"), "set_frequency_scale", "get_frequency_scale");
@@ -130,6 +311,32 @@ void PlanetBiomeProfile3D::_bind_methods() {
 	const char *mat_hint = "Grass,Dry Grass,Sand,Gravel,Rock,Cliff,Snow,Ice";
 	ADD_PROPERTY(PropertyInfo(Variant::INT, "ground_material", PROPERTY_HINT_ENUM, mat_hint), "set_ground_material", "get_ground_material");
 	ADD_PROPERTY(PropertyInfo(Variant::INT, "cliff_material", PROPERTY_HINT_ENUM, mat_hint), "set_cliff_material", "get_cliff_material");
+	ADD_PROPERTY(PropertyInfo(Variant::COLOR, "ground_tint", PROPERTY_HINT_COLOR_NO_ALPHA, ""), "set_ground_tint", "get_ground_tint");
+
+	ADD_GROUP("Trees", "");
+	ADD_PROPERTY(PropertyInfo(Variant::ARRAY, "trees", PROPERTY_HINT_ARRAY_TYPE, MAKE_RESOURCE_TYPE_HINT("PlanetTree3D")), "set_trees", "get_trees");
+	ADD_PROPERTY(PropertyInfo(Variant::INT, "trees_picked", PROPERTY_HINT_RANGE, "1,16,1"), "set_trees_picked", "get_trees_picked");
+	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "odd_coloured", PROPERTY_HINT_RANGE, "0,1,0.005"), "set_odd_coloured", "get_odd_coloured");
+
+	ADD_GROUP("Giant Trees", "giant_");
+	ADD_PROPERTY(PropertyInfo(Variant::ARRAY, "giant_trees", PROPERTY_HINT_ARRAY_TYPE, MAKE_RESOURCE_TYPE_HINT("PlanetTree3D")), "set_giant_trees", "get_giant_trees");
+	ADD_PROPERTY(PropertyInfo(Variant::INT, "giant_trees_picked", PROPERTY_HINT_RANGE, "1,16,1"), "set_giant_trees_picked", "get_giant_trees_picked");
+	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "giant_odd_coloured", PROPERTY_HINT_RANGE, "0,1,0.005"), "set_giant_odd_coloured", "get_giant_odd_coloured");
+
+	ADD_GROUP("Tree Placement", "tree_");
+	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "tree_density", PROPERTY_HINT_RANGE, "0,1,0.01"), "set_tree_density", "get_tree_density");
+	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "tree_clumping", PROPERTY_HINT_RANGE, "0,1,0.01"), "set_tree_clumping", "get_tree_clumping");
+	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "tree_clump_size", PROPERTY_HINT_RANGE, "20,2000,1,or_greater,suffix:m"), "set_tree_clump_size", "get_tree_clump_size");
+
+	ADD_GROUP("Plants", "");
+	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "flowers", PROPERTY_HINT_RANGE, "0,1,0.01"), "set_flowers", "get_flowers");
+	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "bushes", PROPERTY_HINT_RANGE, "0,1,0.01"), "set_bushes", "get_bushes");
+	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "ferns", PROPERTY_HINT_RANGE, "0,1,0.01"), "set_ferns", "get_ferns");
+
+	ADD_GROUP("Rocks", "");
+	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "boulders", PROPERTY_HINT_RANGE, "0,1,0.01"), "set_boulders", "get_boulders");
+	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "ore_amount", PROPERTY_HINT_RANGE, "0,1,0.01"), "set_ore_amount", "get_ore_amount");
+	ADD_PROPERTY(PropertyInfo(Variant::PACKED_STRING_ARRAY, "favoured_ores", PROPERTY_HINT_TYPE_STRING, ""), "set_favoured_ores", "get_favoured_ores");
 }
 
 // ---------------------------------------------------------------- PlanetMacroMap3D
