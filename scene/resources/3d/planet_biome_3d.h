@@ -33,16 +33,39 @@
 #include "core/io/image.h"
 #include "core/math/planet_biome.h"
 #include "core/io/resource.h"
+#include "scene/resources/3d/planet_tree_3d.h"
 
-// One biome, editable in the inspector. Deliberately nothing but numbers -- no behaviour, no
+// One biome, editable in the inspector. Deliberately nothing but numbers and lists -- no behaviour, no
 // per-biome code path -- so that adding a biome never adds a branch to the evaluation loop.
+//
+// `data` is what the field evaluates, and the collider has a copy of. The rest is what the land is planned
+// by and what grows and lies on it: the game reads it, the field never does, so it stays out of `data`.
 class PlanetBiomeProfile3D : public Resource {
 	GDCLASS(PlanetBiomeProfile3D, Resource);
 
 	PlanetBiomeProfileData data;
 
+	String terrain_shape = "";
+	Color ground_tint = Color(1, 1, 1);
+	TypedArray<PlanetTree3D> trees;
+	int trees_picked = 4;
+	real_t tree_density = 0.0;
+	real_t tree_clumping = 0.0;
+	real_t tree_clump_size = 190.0;
+	real_t odd_coloured = 0.0;
+	TypedArray<PlanetTree3D> giant_trees;
+	int giant_trees_picked = 1;
+	real_t giant_odd_coloured = 0.0;
+	real_t flowers = 1.0;
+	real_t bushes = 1.0;
+	real_t ferns = 1.0;
+	real_t boulders = 1.0;
+	real_t ore_amount = 1.0;
+	PackedStringArray favoured_ores;
+
 protected:
 	static void _bind_methods();
+	void _validate_property(PropertyInfo &p_property) const;
 
 public:
 	const PlanetBiomeProfileData &get_data() const { return data; }
@@ -81,6 +104,41 @@ public:
 	int get_ground_material() const;
 	void set_cliff_material(int p_v);
 	int get_cliff_material() const;
+
+	void set_terrain_shape(const String &p_v);
+	String get_terrain_shape() const;
+	void set_ground_tint(const Color &p_v);
+	Color get_ground_tint() const;
+	void set_trees(const TypedArray<PlanetTree3D> &p_v);
+	TypedArray<PlanetTree3D> get_trees() const;
+	void set_trees_picked(int p_v);
+	int get_trees_picked() const;
+	void set_tree_density(real_t p_v);
+	real_t get_tree_density() const;
+	void set_tree_clumping(real_t p_v);
+	real_t get_tree_clumping() const;
+	void set_tree_clump_size(real_t p_v);
+	real_t get_tree_clump_size() const;
+	void set_odd_coloured(real_t p_v);
+	real_t get_odd_coloured() const;
+	void set_giant_trees(const TypedArray<PlanetTree3D> &p_v);
+	TypedArray<PlanetTree3D> get_giant_trees() const;
+	void set_giant_trees_picked(int p_v);
+	int get_giant_trees_picked() const;
+	void set_giant_odd_coloured(real_t p_v);
+	real_t get_giant_odd_coloured() const;
+	void set_flowers(real_t p_v);
+	real_t get_flowers() const;
+	void set_bushes(real_t p_v);
+	real_t get_bushes() const;
+	void set_ferns(real_t p_v);
+	real_t get_ferns() const;
+	void set_boulders(real_t p_v);
+	real_t get_boulders() const;
+	void set_ore_amount(real_t p_v);
+	real_t get_ore_amount() const;
+	void set_favoured_ores(const PackedStringArray &p_v);
+	PackedStringArray get_favoured_ores() const;
 
 	PlanetBiomeProfile3D() {}
 };

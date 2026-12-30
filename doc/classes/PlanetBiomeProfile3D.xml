@@ -1,0 +1,115 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<class name="PlanetBiomeProfile3D" inherits="Resource" api_type="core" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:noNamespaceSchemaLocation="../class.xsd">
+	<brief_description>
+		One biome of a planet.
+	</brief_description>
+	<description>
+		Its climate, its land, its ground, and what may grow and lie on it. A planet has a few biomes, and picks some of the trees each allows.
+	</description>
+	<tutorials>
+	</tutorials>
+	<members>
+		<member name="amplitude_scale" type="float" setter="set_amplitude_scale" getter="get_amplitude_scale" default="1.0">
+			How high the ground's fine relief is.
+		</member>
+		<member name="anchor_moisture" type="float" setter="set_anchor_moisture" getter="get_anchor_moisture" default="0.5">
+			How wet it is, 0 to 1.
+		</member>
+		<member name="anchor_temperature" type="float" setter="set_anchor_temperature" getter="get_anchor_temperature" default="0.5">
+			How warm it is, 0 to 1.
+		</member>
+		<member name="base_elevation" type="float" setter="set_base_elevation" getter="get_base_elevation" default="0.0">
+			How high its land lies. A planned planet makes the land itself, and has 0.
+		</member>
+		<member name="boulders" type="float" setter="set_boulders" getter="get_boulders" default="1.0">
+			The boulders on its ground, of as many as there can be.
+		</member>
+		<member name="bushes" type="float" setter="set_bushes" getter="get_bushes" default="1.0">
+			The bushes on its grass, of as many as there can be.
+		</member>
+		<member name="cliff_material" type="int" setter="set_cliff_material" getter="get_cliff_material" default="5">
+			What its steep ground is.
+		</member>
+		<member name="cliff_set" type="int" setter="set_cliff_set" getter="get_cliff_set" default="0">
+			Which of the renderer's cliffs it has. Set by the game.
+		</member>
+		<member name="favoured_ores" type="PackedStringArray" setter="set_favoured_ores" getter="get_favoured_ores" default="PackedStringArray()">
+			The ores there are more of here than elsewhere.
+		</member>
+		<member name="ferns" type="float" setter="set_ferns" getter="get_ferns" default="1.0">
+			The ferns on its grass, of as many as there can be.
+		</member>
+		<member name="flowers" type="float" setter="set_flowers" getter="get_flowers" default="1.0">
+			The flowers on its grass, of as many as there can be.
+		</member>
+		<member name="frequency_scale" type="float" setter="set_frequency_scale" getter="get_frequency_scale" default="1.0">
+			How close together the ground's fine relief is.
+		</member>
+		<member name="giant_odd_coloured" type="float" setter="set_giant_odd_coloured" getter="get_giant_odd_coloured" default="0.0">
+			The share of them in groves of a colour of their own, the planet's to pick. Keep it small.
+		</member>
+		<member name="giant_trees" type="PlanetTree3D[]" setter="set_giant_trees" getter="get_giant_trees" default="[]">
+			The giants that may grow here, tens of metres tall. Empty in most biomes.
+		</member>
+		<member name="giant_trees_picked" type="int" setter="set_giant_trees_picked" getter="get_giant_trees_picked" default="1">
+			How many of [member giant_trees] a planet has. Which, it picks by its seed.
+		</member>
+		<member name="ground_material" type="int" setter="set_ground_material" getter="get_ground_material" default="4">
+			What its flat ground is.
+		</member>
+		<member name="ground_tint" type="Color" setter="set_ground_tint" getter="get_ground_tint" default="Color(1, 1, 1, 1)">
+			What the colour of its ground is multiplied by.
+		</member>
+		<member name="hill_strength" type="float" setter="set_hill_strength" getter="get_hill_strength" default="0.0">
+			How strong its hills are. A planned planet has 0.
+		</member>
+		<member name="landform_strength" type="float" setter="set_landform_strength" getter="get_landform_strength" default="0.0">
+			How strong its large landforms are. A planned planet has 0.
+		</member>
+		<member name="odd_coloured" type="float" setter="set_odd_coloured" getter="get_odd_coloured" default="0.0">
+			The share of them in groves of a colour of their own, the planet's to pick. Keep it small.
+		</member>
+		<member name="ore_amount" type="float" setter="set_ore_amount" getter="get_ore_amount" default="1.0">
+			The ore that shows at its ground, of as much as there can be. At 0 there is none.
+		</member>
+		<member name="plateau_strength" type="float" setter="set_plateau_strength" getter="get_plateau_strength" default="0.0">
+			How much of it is plateaus. A planned planet has 0.
+		</member>
+		<member name="roughness" type="float" setter="set_roughness" getter="get_roughness" default="0.5">
+			How much of the relief is in its finest detail.
+		</member>
+		<member name="sea_ice" type="float" setter="set_sea_ice" getter="get_sea_ice" default="0.0">
+			How much ice its sea has, 0 to 1.
+		</member>
+		<member name="shape_billow" type="float" setter="set_shape_billow" getter="get_shape_billow" default="0.0">
+			The share of rounded, billowing relief.
+		</member>
+		<member name="shape_ridged" type="float" setter="set_shape_ridged" getter="get_shape_ridged" default="0.0">
+			The share of ridged relief.
+		</member>
+		<member name="shape_standard" type="float" setter="set_shape_standard" getter="get_shape_standard" default="1.0">
+			The share of plain, smooth relief.
+		</member>
+		<member name="terrace_strength" type="float" setter="set_terrace_strength" getter="get_terrace_strength" default="0.0">
+			How stepped its slopes are. A planned planet has 0.
+		</member>
+		<member name="terrain_shape" type="String" setter="set_terrain_shape" getter="get_terrain_shape" default="&quot;&quot;">
+			The shape a planned planet makes this biome's land in.
+		</member>
+		<member name="tree_clump_size" type="float" setter="set_tree_clump_size" getter="get_tree_clump_size" default="190.0">
+			How far across the clumps of [member tree_clumping] are, about, in metres.
+		</member>
+		<member name="tree_clumping" type="float" setter="set_tree_clumping" getter="get_tree_clumping" default="0.0">
+			How they stand: at 0 spread evenly all over it, at 1 gathered in clumps as thick as they can be, with open ground between. There are as many of them either way.
+		</member>
+		<member name="tree_density" type="float" setter="set_tree_density" getter="get_tree_density" default="0.0">
+			How many of them there are over all of the biome, of as many as there can be, however they stand (see [member tree_clumping]): its [member trees] and its [member giant_trees] alike.
+		</member>
+		<member name="trees" type="PlanetTree3D[]" setter="set_trees" getter="get_trees" default="[]">
+			The trees that may grow here.
+		</member>
+		<member name="trees_picked" type="int" setter="set_trees_picked" getter="get_trees_picked" default="4">
+			How many of [member trees] a planet has. Which, it picks by its seed.
+		</member>
+	</members>
+</class>
