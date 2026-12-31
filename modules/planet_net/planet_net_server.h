@@ -250,6 +250,11 @@ private:
 	bool allow_teleport = true;
 	bool player_hits = false;
 	HashMap<int, double> solid_types;
+	HashSet<int> bodied_types;
+	// The body of an animal; not there for anything else.
+	PlanetNet::BodyShape _body_of(const PlanetNet::EntityState &p_state) const {
+		return !bodied_types.is_empty() && bodied_types.has(int(p_state.type)) ? PlanetNet::BodyShape::of(p_state.look) : PlanetNet::BodyShape();
+	}
 	int32_t player_health = 100;
 	uint64_t hits_resolved = 0;
 	uint64_t shots_resolved = 0;
@@ -296,6 +301,8 @@ private:
 		double radius = 0.0;
 		uint64_t deck = 0;
 		Vector3 berth;
+		Vector3 along; // an animal's (Walker::body_along)
+		double tall = 0.0;
 	};
 	void _add_bodies(const LocalVector<Solid> &p_solids, const Entity &p_who, uint64_t p_self);
 	static constexpr double VESSEL_NEAR = 450.0; // m a client is sent a vessel exactly within, and predicts it
@@ -800,6 +807,28 @@ public:
 			d[E.key] = E.value;
 		}
 		return d;
+	}
+
+	// Entities of these types have bodies of their own (PlanetNet::BodyShape, in their look): animals. As solid as the types
+	// above, and shot and struck where that is. Server and clients must name the same.
+	void set_bodied_type(int p_type, bool p_on = true) {
+		if (p_on) {
+			bodied_types.insert(p_type);
+		} else {
+			bodied_types.erase(p_type);
+		}
+	}
+	bool is_bodied_type(int p_type) const { return bodied_types.has(p_type); }
+	// A body as an entity's look says it, its lower half left 0. `head`: how far ahead, how high, how thick.
+	static int64_t pack_body(double p_half, double p_radius, double p_height, const Vector3 &p_head) {
+		PlanetNet::BodyShape b;
+		b.half = p_half;
+		b.radius = p_radius;
+		b.height = p_height;
+		b.head_ahead = p_head.x;
+		b.head_up = p_head.y;
+		b.head_radius = p_head.z;
+		return int64_t(b.packed());
 	}
 
 	// Whether hits pass through the entity this tick (a player mid-dodge).

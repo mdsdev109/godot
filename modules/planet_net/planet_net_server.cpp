@@ -365,8 +365,8 @@ void PlanetNetServer::_resolve_swings() {
 			t.state.pose = 0;
 		}
 		// An NPC keeps its wounds, as offline play's bandits do: healing every 5 s without a blow, a bandit
-		// fought online was back to full whenever the fight paused.
-		if (t.health_max > 0 && t.health < t.health_max && tick - t.hurt_tick > uint32_t(HEALTH_REST_TICKS) && !t.npc && !t.mirror) {
+		// fought online was back to full whenever the fight paused. An animal keeps them too.
+		if (t.health_max > 0 && t.health < t.health_max && tick - t.hurt_tick > uint32_t(HEALTH_REST_TICKS) && !t.npc && !t.mirror && !bodied_types.has(int(t.state.type))) {
 			t.health = t.health_max;
 			_send_health(t);
 		}
@@ -443,8 +443,13 @@ void PlanetNetServer::_resolve_swings() {
 			}
 			uint64_t on = 0;
 			Vector3 berth;
-			const Vector3 then = _target_at(T.key, at, on, berth);
-			if (!walker.swing_reaches_aboard(swing, on, berth, then, TARGET_RADIUS)) {
+			Vector3 then = _target_at(T.key, at, on, berth);
+			const BodyShape shape = _body_of(t.state);
+			if (shape.is_there()) {
+				// Of an animal, the part of it nearest where the blow is.
+				then = Walker::nearest_along(then, BodyShape::facing(t.state.rotation, walker.up_at(then)) * shape.half, centre);
+			}
+			if (!walker.swing_reaches_aboard(swing, on, berth, then, shape.is_there() ? shape.radius : TARGET_RADIUS)) {
 				continue;
 			}
 			a->swing_hits.push_back(T.key);
@@ -730,15 +735,18 @@ bool PlanetNetServer::_shot_meets(const Walker::Line &p_line, const Bend &p_bend
 		const Walker::Deck *under = walker.deck_of(on);
 		const LocalVector<Vector3> &path = on != 0 && (on == p_aboard || (under != nullptr && walker.drawn_apart(*under, p_aboard, p_bend))) ? p_line.air : p_line.ground;
 		const bool low = has_walker(t) && Walker::low_body(walker_state(t));
+		const BodyShape shape = _body_of(t.state);
+		const Vector3 forward = shape.is_there() ? BodyShape::facing(t.state.rotation, up) : Vector3();
+		const double wide = shape.is_there() ? MAX(shape.reach(), 2.5) : 2.5;
 		for (int c = 0; c <= last; ++c) {
 			const Vector3 pa = path[c] - (p_times != nullptr ? going * (*p_times)[c] : Vector3());
 			const Vector3 pb = path[c + 1] - (p_times != nullptr ? going * (*p_times)[c + 1] : Vector3());
-			const double half = pa.distance_to(pb) * 0.5 + 2.5;
+			const double half = pa.distance_to(pb) * 0.5 + wide;
 			if (feet.distance_squared_to((pa + pb) * 0.5) > half * half) {
 				continue;
 			}
 			bool head = false;
-			const double f = Walker::shot_body(pa, pb, feet, up, low, head);
+			const double f = shape.is_there() ? Walker::shot_animal(pa, pb, feet, up, forward, shape, head) : Walker::shot_body(pa, pb, feet, up, low, head);
 			if (f >= 0.0 && double(c) + f < best_along) {
 				best_along = double(c) + f;
 				r_meet.met = true;
@@ -896,6 +904,10 @@ void PlanetNetServer::_strike(uint64_t p_attacker, const WalkerState &p_attack, 
 			ds.action = ACTION_DEATH;
 			ds.action_ticks = 0;
 			store_walker_state(r_target, ds);
+			emit_signal(SNAME("entity_died"), int64_t(p_target));
+		} else if (r_target.health == 0 && bodied_types.has(int(r_target.state.type))) {
+			// An animal's: no more struck, and what becomes of it is the game's.
+			r_target.health_max = 0;
 			emit_signal(SNAME("entity_died"), int64_t(p_target));
 		}
 	}
@@ -1748,8 +1760,20 @@ void PlanetNetServer::_step() {
 	_find_decks();
 	// The solid bodies as they stand before anyone moves this tick; each walker steps against the others.
 	LocalVector<Solid> solids;
-	if (!solid_types.is_empty()) {
+	if (!solid_types.is_empty() || !bodied_types.is_empty()) {
 		for (const KeyValue<uint64_t, Entity> &E : entities) {
+			const BodyShape shape = _body_of(E.value.state);
+			if (shape.is_there()) {
+				const EntityState told = Wire::encode(E.value.state, regions).decode(E.key, regions);
+				Solid solid;
+				solid.id = E.key;
+				solid.feet = told.position;
+				solid.radius = shape.radius;
+				solid.along = BodyShape::facing(told.rotation, walker.up_at(told.position)) * shape.half;
+				solid.tall = shape.height;
+				solids.push_back(solid);
+				continue;
+			}
 			const double *r = solid_types.getptr(int(E.value.state.type));
 			if (r != nullptr && !(E.value.walk.flags & FLAG_NOCLIP)) {
 				Solid solid;
@@ -1758,6 +1782,7 @@ void PlanetNetServer::_step() {
 				// that stands still is exact.
 				solid.feet = Wire::encode(E.value.state, regions).decode(E.key, regions).position;
 				solid.radius = *r;
+				solid.tall = Walker::BODY_HEIGHT;
 				solid.deck = E.value.walk.deck;
 				const Vector3 &at = E.value.walk.berth;
 				solid.berth = Vector3(float(at.x), float(at.y), float(at.z));
@@ -1918,7 +1943,7 @@ void PlanetNetServer::_add_bodies(const LocalVector<Solid> &p_solids, const Enti
 	walker.clear_bodies();
 	for (const Solid &solid : p_solids) {
 		if (solid.id != p_self && (solid.feet.distance_squared_to(p_who.state.position) < 100.0 || (solid.deck != 0 && solid.deck == p_who.walk.deck))) {
-			walker.add_body(solid.feet, solid.radius, solid.deck, solid.berth);
+			walker.add_body(solid.feet, solid.radius, solid.deck, solid.berth, solid.along, solid.tall);
 		}
 	}
 }
@@ -3217,6 +3242,9 @@ void PlanetNetServer::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("set_entity_health", "id", "health_max"), &PlanetNetServer::set_entity_health);
 	ClassDB::bind_method(D_METHOD("set_solid_type", "type", "radius"), &PlanetNetServer::set_solid_type);
 	ClassDB::bind_method(D_METHOD("get_solid_types"), &PlanetNetServer::get_solid_types);
+	ClassDB::bind_method(D_METHOD("set_bodied_type", "type", "on"), &PlanetNetServer::set_bodied_type, DEFVAL(true));
+	ClassDB::bind_method(D_METHOD("is_bodied_type", "type"), &PlanetNetServer::is_bodied_type);
+	ClassDB::bind_static_method("PlanetNetServer", D_METHOD("pack_body", "half_length", "radius", "height", "head"), &PlanetNetServer::pack_body);
 	ClassDB::bind_method(D_METHOD("get_entity_health", "id"), &PlanetNetServer::get_entity_health);
 	ClassDB::bind_method(D_METHOD("get_entity_health_max", "id"), &PlanetNetServer::get_entity_health_max);
 	ClassDB::bind_method(D_METHOD("get_entity_action", "id"), &PlanetNetServer::get_entity_action);

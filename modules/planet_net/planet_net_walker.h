@@ -39,6 +39,7 @@
 
 #include "core/math/planet_det_math.h"
 #include "planet_bend.h"
+#include "planet_net_body.h"
 #include "planet_net_moves.h"
 #include "planet_water.h"
 #include "core/math/quaternion.h"
@@ -610,6 +611,9 @@ struct Walker {
 	// cylinder BODY_HEIGHT tall round each.
 	LocalVector<Vector3> body_feet;
 	LocalVector<double> body_radii;
+	// An animal's (BodyShape) lies along the ground: half its length, the way it faces -- none for a person's -- and how tall it is.
+	LocalVector<Vector3> body_along;
+	LocalVector<double> body_tall;
 	// For each, what it stands on that moves (0: nothing) and its place there, by which one aboard the same meets it:
 	// where that is in the world is the deck's business (add_body).
 	LocalVector<uint64_t> body_decks;
@@ -617,14 +621,18 @@ struct Walker {
 	void clear_bodies() {
 		body_feet.clear();
 		body_radii.clear();
+		body_along.clear();
+		body_tall.clear();
 		body_decks.clear();
 		body_berths.clear();
 	}
 	// After the decks are set. `p_feet` its place in the world, for one whose deck is not here.
-	void add_body(const Vector3 &p_feet, double p_radius, uint64_t p_deck = 0, const Vector3 &p_berth = Vector3()) {
+	void add_body(const Vector3 &p_feet, double p_radius, uint64_t p_deck = 0, const Vector3 &p_berth = Vector3(), const Vector3 &p_along = Vector3(), double p_tall = BODY_HEIGHT) {
 		const Deck *d = p_deck != 0 ? deck_of(p_deck) : nullptr;
 		body_feet.push_back(d != nullptr ? d->xf.xform(p_berth) : p_feet);
 		body_radii.push_back(p_radius);
+		body_along.push_back(p_along);
+		body_tall.push_back(p_tall);
 		body_decks.push_back(d != nullptr ? p_deck : 0);
 		body_berths.push_back(p_berth);
 	}
@@ -1757,6 +1765,35 @@ struct Walker {
 		return r_head ? head : trunk;
 	}
 
+	// The point nearest `p_to` of the line `p_along` either way of `p_middle`.
+	static Vector3 nearest_along(const Vector3 &p_middle, const Vector3 &p_along, const Vector3 &p_to) {
+		const double ll = p_along.length_squared();
+		return ll > 1e-12 ? p_middle + p_along * CLAMP((p_to - p_middle).dot(p_along) / ll, -1.0, 1.0) : p_middle;
+	}
+
+	// The same as shot_body of an animal standing at `p_feet`, facing `p_forward`: its head, its trunk, the neck between
+	// them, and its legs, fore and hind.
+	static double shot_animal(const Vector3 &p_a, const Vector3 &p_b, const Vector3 &p_feet, const Vector3 &p_up, const Vector3 &p_forward, const BodyShape &p_body, bool &r_head) {
+		const Vector3 middle = p_feet + p_up * MAX(p_body.height - p_body.radius, p_body.radius);
+		const Vector3 fore = middle + p_forward * p_body.half;
+		const Vector3 hind = middle - p_forward * p_body.half;
+		const Vector3 head_at = p_feet + p_forward * p_body.head_ahead + p_up * p_body.head_up;
+		const double leg = p_body.radius * 0.35;
+		double body = -1.0;
+		auto take = [&body](double p_t) {
+			if (p_t >= 0.0 && (body < 0.0 || p_t < body)) {
+				body = p_t;
+			}
+		};
+		take(_capsule_hit(p_a, p_b, hind, fore, p_body.radius));
+		take(_capsule_hit(p_a, p_b, fore, head_at, MIN(p_body.head_radius, p_body.radius) * 0.8));
+		take(_capsule_hit(p_a, p_b, p_feet + p_forward * p_body.half + p_up * leg, fore, leg));
+		take(_capsule_hit(p_a, p_b, p_feet - p_forward * p_body.half + p_up * leg, hind, leg));
+		const double head = p_body.head_radius > 0.0 ? _ball_hit(p_a, p_b, head_at, p_body.head_radius) : -1.0;
+		r_head = head >= 0.0 && (body < 0.0 || head <= body + 1e-9);
+		return r_head ? head : body;
+	}
+
 	// A shot by the move in `p_attacker` striking `r_target`, in the head or not: the one rule for it. No
 	// guard stops it and no back doubles it; a roll's untouchable ticks do not let it through (a roll lowers
 	// the head instead: low_body), a body down or dead does. Its damage (the head's in the head), and its poise
@@ -2422,7 +2459,7 @@ private:
 		w.clear_bodies();
 		for (uint32_t i = 0; i < body_feet.size(); ++i) {
 			const bool with = i < body_decks.size() && body_decks[i] == p_deck.id;
-			w.add_body(with ? body_berths[i] : p_deck.xf.xform_inv(body_feet[i]), body_radii[i]);
+			w.add_body(with ? body_berths[i] : p_deck.xf.xform_inv(body_feet[i]), body_radii[i], 0, Vector3(), p_deck.xf.basis.xform_inv(body_along[i]), body_tall[i]);
 		}
 		return w;
 	}
@@ -3099,9 +3136,10 @@ private:
 	Vector3 _round_bodies(const Vector3 &p_feet, const Vector3 &p_up, const Vector3 &p_velocity, double p_dt) const {
 		Vector3 v = p_velocity;
 		for (uint32_t i = 0; i < body_feet.size(); ++i) {
-			const Vector3 d = p_feet - body_feet[i];
+			// Of a long one, the part of it nearest.
+			const Vector3 d = p_feet - nearest_along(body_feet[i], body_along[i], p_feet);
 			const double dv = d.dot(p_up);
-			if (dv > BODY_HEIGHT || dv < -BODY_HEIGHT) {
+			if (dv > body_tall[i] || dv < -BODY_HEIGHT) {
 				continue;
 			}
 			Vector3 dh = d - p_up * dv;

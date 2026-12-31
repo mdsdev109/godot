@@ -62,6 +62,7 @@ class PlanetBiomeProfile3D : public Resource {
 	real_t boulders = 1.0;
 	real_t ore_amount = 1.0;
 	PackedStringArray favoured_ores;
+	Ref<Resource> wildlife;
 
 protected:
 	static void _bind_methods();
@@ -139,6 +140,8 @@ public:
 	real_t get_ore_amount() const;
 	void set_favoured_ores(const PackedStringArray &p_v);
 	PackedStringArray get_favoured_ores() const;
+	void set_wildlife(const Ref<Resource> &p_v);
+	Ref<Resource> get_wildlife() const;
 
 	PlanetBiomeProfile3D() {}
 };

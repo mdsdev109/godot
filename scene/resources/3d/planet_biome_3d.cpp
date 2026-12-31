@@ -226,6 +226,14 @@ PackedStringArray PlanetBiomeProfile3D::get_favoured_ores() const {
 	return favoured_ores;
 }
 
+void PlanetBiomeProfile3D::set_wildlife(const Ref<Resource> &p_v) {
+	wildlife = p_v;
+	emit_changed();
+}
+Ref<Resource> PlanetBiomeProfile3D::get_wildlife() const {
+	return wildlife;
+}
+
 void PlanetBiomeProfile3D::_bind_methods() {
 #define PB_BIND(name)                                                                             \
 	ClassDB::bind_method(D_METHOD("set_" #name, "value"), &PlanetBiomeProfile3D::set_##name);      \
@@ -284,6 +292,8 @@ void PlanetBiomeProfile3D::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("get_ore_amount"), &PlanetBiomeProfile3D::get_ore_amount);
 	ClassDB::bind_method(D_METHOD("set_favoured_ores", "value"), &PlanetBiomeProfile3D::set_favoured_ores);
 	ClassDB::bind_method(D_METHOD("get_favoured_ores"), &PlanetBiomeProfile3D::get_favoured_ores);
+	ClassDB::bind_method(D_METHOD("set_wildlife", "value"), &PlanetBiomeProfile3D::set_wildlife);
+	ClassDB::bind_method(D_METHOD("get_wildlife"), &PlanetBiomeProfile3D::get_wildlife);
 
 	ADD_GROUP("Climate Anchor", "anchor_");
 	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "anchor_temperature", PROPERTY_HINT_RANGE, "0,1,0.001"), "set_anchor_temperature", "get_anchor_temperature");
@@ -337,6 +347,9 @@ void PlanetBiomeProfile3D::_bind_methods() {
 	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "boulders", PROPERTY_HINT_RANGE, "0,1,0.01"), "set_boulders", "get_boulders");
 	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "ore_amount", PROPERTY_HINT_RANGE, "0,1,0.01"), "set_ore_amount", "get_ore_amount");
 	ADD_PROPERTY(PropertyInfo(Variant::PACKED_STRING_ARRAY, "favoured_ores", PROPERTY_HINT_TYPE_STRING, ""), "set_favoured_ores", "get_favoured_ores");
+
+	ADD_GROUP("Animals", "");
+	ADD_PROPERTY(PropertyInfo(Variant::OBJECT, "wildlife", PROPERTY_HINT_RESOURCE_TYPE, "Resource"), "set_wildlife", "get_wildlife");
 }
 
 // ---------------------------------------------------------------- PlanetMacroMap3D

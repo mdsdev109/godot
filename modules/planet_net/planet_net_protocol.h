@@ -158,7 +158,8 @@ struct EntityState {
 	// anything that is not a player.
 	uint16_t pose = 0;
 	// How a player is drawn: what it chose (the game packs its body, clothes and colours into it,
-	// CharacterAvatar.pack_look); the server keeps it and passes it on without reading it. 0: unset.
+	// CharacterAvatar.pack_look); the server keeps it and passes it on without reading it. 0: unset. Of an entity of a
+	// bodied type (set_bodied_type) its upper half is its BodyShape.
 	uint64_t look = 0;
 	// An aim, for drawing its glint (Walker::aim_word): pitch << 8 | how settled; 0 not aiming a gun.
 	uint16_t aim = 0;

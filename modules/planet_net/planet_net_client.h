@@ -186,6 +186,7 @@ private:
 	uint64_t look = 0;
 	void _send_look();
 	HashMap<int, double> solid_types;
+	HashSet<int> bodied_types;
 	void _gather_bodies();
 	// What floats (planet-demo docs/SWIMMING.md): its shapes, as the server has them; the decks near the player at a
 	// predicted tick, as far as this client knows; and how far the sea has gone, up or down, between the moment a
@@ -316,6 +317,16 @@ public:
 		}
 		return d;
 	}
+	// Entities of these types have bodies of their own (PlanetNet::BodyShape, in their look): animals. As solid as the types
+	// above, and shot and struck where that is. Server and clients must name the same.
+	void set_bodied_type(int p_type, bool p_on = true) {
+		if (p_on) {
+			bodied_types.insert(p_type);
+		} else {
+			bodied_types.erase(p_type);
+		}
+	}
+	bool is_bodied_type(int p_type) const { return bodied_types.has(p_type); }
 	void set_look(int64_t p_look);
 	int64_t get_look() const { return int64_t(look); }
 

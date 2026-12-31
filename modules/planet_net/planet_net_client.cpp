@@ -479,7 +479,7 @@ void PlanetNetClient::poll(double p_delta) {
 // knows: touching another body, a prediction can be corrected.
 void PlanetNetClient::_gather_bodies() {
 	walker.clear_bodies();
-	if (solid_types.is_empty()) {
+	if (solid_types.is_empty() && bodied_types.is_empty()) {
 		return;
 	}
 	for (const KeyValue<uint64_t, Tracked> &E : tracked) {
@@ -487,6 +487,13 @@ void PlanetNetClient::_gather_bodies() {
 			continue;
 		}
 		const EntityState &st = E.value.samples[E.value.samples.size() - 1].state;
+		if (bodied_types.has(int(st.type))) {
+			const BodyShape b = BodyShape::of(st.look);
+			if (b.is_there() && st.frame == 0 && st.position.distance_squared_to(predicted.position) < 100.0) {
+				walker.add_body(st.position, b.radius, 0, Vector3(), BodyShape::facing(st.rotation, walker.up_at(st.position)) * b.half, b.height);
+			}
+			continue;
+		}
 		const double *r = solid_types.getptr(int(st.type));
 		if (r == nullptr || (st.pose & POSE_NOCLIP)) {
 			continue;
@@ -1834,6 +1841,8 @@ void PlanetNetClient::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("set_look", "look"), &PlanetNetClient::set_look);
 	ClassDB::bind_method(D_METHOD("set_solid_type", "type", "radius"), &PlanetNetClient::set_solid_type);
 	ClassDB::bind_method(D_METHOD("get_solid_types"), &PlanetNetClient::get_solid_types);
+	ClassDB::bind_method(D_METHOD("set_bodied_type", "type", "on"), &PlanetNetClient::set_bodied_type, DEFVAL(true));
+	ClassDB::bind_method(D_METHOD("is_bodied_type", "type"), &PlanetNetClient::is_bodied_type);
 	ClassDB::bind_method(D_METHOD("get_look"), &PlanetNetClient::get_look);
 	ClassDB::bind_method(D_METHOD("get_entity_look", "id"), &PlanetNetClient::get_entity_look);
 	ClassDB::bind_method(D_METHOD("get_predicted_velocity"), &PlanetNetClient::get_predicted_velocity);
