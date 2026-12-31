@@ -1799,9 +1799,43 @@ struct Walker {
 		return r_head ? head : body;
 	}
 
-	// The zones of one that has its own (PlanetNetServer::set_zone_source): capsules, ZONE_SIZE numbers each -- one end, the
-	// other, how thick, which part of it (BodyPart) -- in its frame. A shot goes on through them: they may lie in one another.
-	static constexpr int ZONE_SIZE = 8;
+	// The zones of one that has its own (PlanetNetServer::set_zone_source): capsules and boxes, ZONE_SIZE numbers each -- one end,
+	// the other, how thick, which part of it (BodyPart), and of a box how far it goes to either side of that line, square to it (a
+	// capsule: zero) -- in its frame. A box is as thick either way across that; a capsule is round. A shot goes on through them:
+	// they may lie in one another.
+	static constexpr int ZONE_SIZE = 11;
+
+	// Where the line through `p_a` and `p_b` is in the box round `p_from`-`p_to`, `p_wide` to either side and `p_thick` across, as
+	// fractions of a-b. False if it goes by.
+	static bool _box_span(const Vector3 &p_a, const Vector3 &p_b, const Vector3 &p_from, const Vector3 &p_to, const Vector3 &p_wide, double p_thick, double &r_in, double &r_out) {
+		const Vector3 half = (p_to - p_from) * 0.5;
+		const Vector3 across = half.cross(p_wide);
+		const double size = across.length();
+		if (size < 1e-12) {
+			return false;
+		}
+		const Vector3 sides[3] = { half, p_wide, across * (p_thick / size) };
+		const Vector3 at = p_a - (p_from + p_to) * 0.5;
+		const Vector3 way = p_b - p_a;
+		r_in = -1e300;
+		r_out = 1e300;
+		for (const Vector3 &side : sides) {
+			const double far = side.length_squared();
+			const double from = at.dot(side);
+			const double goes = way.dot(side);
+			if (Math::abs(goes) < 1e-15) {
+				if (Math::abs(from) > far) {
+					return false;
+				}
+				continue;
+			}
+			const double one = (-far - from) / goes;
+			const double other = (far - from) / goes;
+			r_in = MAX(r_in, MIN(one, other));
+			r_out = MIN(r_out, MAX(one, other));
+		}
+		return r_out > r_in;
+	}
 
 	// Those the line `p_a`-`p_b` goes through, added to `r_sections` in metres along the shot, `p_along` of them behind `p_a`. A
 	// zone already there from the piece of the path before goes on. `p_on`: the path ends in `p_b`, but not the shot.
@@ -1814,7 +1848,10 @@ struct Walker {
 			const double *z = p_zones + i * ZONE_SIZE;
 			double in = 0.0;
 			double out = 0.0;
-			if (!_capsule_span(p_a, p_b, p_feet + p_turned.xform(Vector3(z[0], z[1], z[2])), p_feet + p_turned.xform(Vector3(z[3], z[4], z[5])), z[6], in, out)) {
+			const Vector3 from = p_feet + p_turned.xform(Vector3(z[0], z[1], z[2]));
+			const Vector3 to = p_feet + p_turned.xform(Vector3(z[3], z[4], z[5]));
+			const Vector3 wide(z[8], z[9], z[10]);
+			if (wide == Vector3() ? !_capsule_span(p_a, p_b, from, to, z[6], in, out) : !_box_span(p_a, p_b, from, to, p_turned.xform(wide), z[6], in, out)) {
 				continue;
 			}
 			in = MAX(in, 0.0);

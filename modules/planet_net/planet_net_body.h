@@ -100,6 +100,7 @@ enum ZonePart : uint8_t {
 	PART_FORE_LEG = 3,
 	PART_HIND_LEG = 4,
 	PART_TAIL = 5,
+	PART_WING = 6,
 	PART_OWN = 16,
 	PART_COUNT = 64,
 };

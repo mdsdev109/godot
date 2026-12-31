@@ -840,12 +840,12 @@ public:
 		}
 	}
 	bool is_bodied_type(int p_type) const { return bodied_types.has(p_type); }
-	// The zones a shot meets and a blow reaches of an animal: `p_source`(id, tick) -> PackedFloat64Array, capsules round its bones
-	// as its shooter saw them at that tick, 8 numbers each -- one end, the other, how thick, which part (ZonePart) --, in its own
+	// The zones a shot meets and a blow reaches of an animal: `p_source`(id, tick) -> PackedFloat64Array, capsules and boxes round its bones
+	// as its shooter saw them at that tick, 11 numbers each -- one end, the other, how thick, which part (ZonePart), how wide a box is (Walker::ZONE_SIZE) --, in its own
 	// frame: right, up, back from its feet. They may lie in one another: a shot goes on through as many as its gun can (Gun::pierce). Asked only when one passes close by; turned here as it was then. Without one, or given nothing: its BodyShape.
 	void set_zone_source(const Callable &p_source) { zone_source = p_source; }
 	Callable get_zone_source() const { return zone_source; }
-	// Those zones where a shot fired by one who sees tick `p_tick` meets them, in the world: [Vector3, Vector3, radius, part] each.
+	// Those zones where a shot fired by one who sees tick `p_tick` meets them, in the world: [Vector3, Vector3, radius, part, Vector3 (a box's width)] each.
 	Array get_entity_zones_at(int64_t p_id, double p_tick) const;
 	// What a part of a body is to a shot (BodyPart): how hard it is to go through, flesh 1, and what a wound there is worth.
 	void set_body_part(int p_part, double p_soaks, double p_worth);

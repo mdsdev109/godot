@@ -344,6 +344,7 @@ Array PlanetNetServer::get_entity_zones_at(int64_t p_id, double p_tick) const {
 		one.push_back(feet + turned.xform(Vector3(z[i + 3], z[i + 4], z[i + 5])));
 		one.push_back(z[i + 6]);
 		one.push_back(int(z[i + 7]));
+		one.push_back(turned.xform(Vector3(z[i + 8], z[i + 9], z[i + 10])));
 		out.push_back(one);
 	}
 	return out;
@@ -520,7 +521,9 @@ void PlanetNetServer::_resolve_swings() {
 					const Vector3 a = then + turned.xform(Vector3(z[i], z[i + 1], z[i + 2]));
 					const Vector3 b = then + turned.xform(Vector3(z[i + 3], z[i + 4], z[i + 5]));
 					const double thick = z[i + 6];
-					const Vector3 p = Walker::nearest_along((a + b) * 0.5, (b - a) * 0.5, centre + up * walker.body_middle);
+					const Vector3 middle = centre + up * walker.body_middle;
+					const Vector3 along = Walker::nearest_along((a + b) * 0.5, (b - a) * 0.5, middle);
+					const Vector3 p = Walker::nearest_along(along, turned.xform(Vector3(z[i + 8], z[i + 9], z[i + 10])), middle); // (of a box)
 					const double high = (p - centre).dot(up);
 					if (high - thick > SWING_UP) {
 						continue;
