@@ -1778,7 +1778,8 @@ struct Walker {
 	// The same as shot_body of an animal standing at `p_feet`, facing `p_forward`: its head, its trunk, the neck between
 	// them, and its legs, fore and hind.
 	static double shot_animal(const Vector3 &p_a, const Vector3 &p_b, const Vector3 &p_feet, const Vector3 &p_up, const Vector3 &p_forward, const BodyShape &p_body, bool &r_head) {
-		const Vector3 middle = p_feet + p_up * MAX(p_body.height - p_body.radius, p_body.radius);
+		const Vector3 stands = p_feet + p_forward * p_body.middle;
+		const Vector3 middle = stands + p_up * MAX(p_body.height - p_body.radius, p_body.radius);
 		const Vector3 fore = middle + p_forward * p_body.half;
 		const Vector3 hind = middle - p_forward * p_body.half;
 		const Vector3 head_at = p_feet + p_forward * p_body.head_ahead + p_up * p_body.head_up;
@@ -1791,11 +1792,104 @@ struct Walker {
 		};
 		take(_capsule_hit(p_a, p_b, hind, fore, p_body.radius));
 		take(_capsule_hit(p_a, p_b, fore, head_at, MIN(p_body.head_radius, p_body.radius) * 0.8));
-		take(_capsule_hit(p_a, p_b, p_feet + p_forward * p_body.half + p_up * leg, fore, leg));
-		take(_capsule_hit(p_a, p_b, p_feet - p_forward * p_body.half + p_up * leg, hind, leg));
+		take(_capsule_hit(p_a, p_b, stands + p_forward * p_body.half + p_up * leg, fore, leg));
+		take(_capsule_hit(p_a, p_b, stands - p_forward * p_body.half + p_up * leg, hind, leg));
 		const double head = p_body.head_radius > 0.0 ? _ball_hit(p_a, p_b, head_at, p_body.head_radius) : -1.0;
 		r_head = head >= 0.0 && (body < 0.0 || head <= body + 1e-9);
 		return r_head ? head : body;
+	}
+
+	// The zones of one that has its own (PlanetNetServer::set_zone_source): capsules, ZONE_SIZE numbers each -- one end, the
+	// other, how thick, which part of it (BodyPart) -- in its frame. A shot goes on through them: they may lie in one another.
+	static constexpr int ZONE_SIZE = 8;
+
+	// Those the line `p_a`-`p_b` goes through, added to `r_sections` in metres along the shot, `p_along` of them behind `p_a`. A
+	// zone already there from the piece of the path before goes on. `p_on`: the path ends in `p_b`, but not the shot.
+	static void shot_through(const Vector3 &p_a, const Vector3 &p_b, double p_along, bool p_on, const Vector3 &p_feet, const Basis &p_turned, const double *p_zones, int p_count, LocalVector<ShotSection> &r_sections) {
+		const double length = p_a.distance_to(p_b);
+		if (length < 1e-9) {
+			return;
+		}
+		for (int i = 0; i < p_count; ++i) {
+			const double *z = p_zones + i * ZONE_SIZE;
+			double in = 0.0;
+			double out = 0.0;
+			if (!_capsule_span(p_a, p_b, p_feet + p_turned.xform(Vector3(z[0], z[1], z[2])), p_feet + p_turned.xform(Vector3(z[3], z[4], z[5])), z[6], in, out)) {
+				continue;
+			}
+			in = MAX(in, 0.0);
+			out = p_on ? out : MIN(out, 1.0);
+			if (out <= in) {
+				continue;
+			}
+			ShotSection s;
+			s.zone = i;
+			s.part = CLAMP(int(z[7]), 0, PART_COUNT - 1);
+			s.from = p_along + in * length;
+			s.to = p_along + out * length;
+			bool known = false;
+			for (ShotSection &had : r_sections) {
+				if (had.zone == i) {
+					had.from = MIN(had.from, s.from);
+					had.to = MAX(had.to, s.to);
+					known = true;
+				}
+			}
+			if (!known) {
+				r_sections.push_back(s);
+			}
+		}
+	}
+
+	// How far a shot that goes through `p_power` metres of plain flesh gets through what is on its way: `r_sections` in the
+	// order it comes to them, measured from where it goes in, without those it does not reach, the last cut where it stops.
+	// Where zones lie in one another it is in the hardest of them, once; between them (the legs) nothing stops it. Returns how
+	// deep it stopped, -1 if it came out.
+	static double shot_pierce(LocalVector<ShotSection> &r_sections, double p_power, const BodyPart *p_parts) {
+		if (r_sections.is_empty()) {
+			return -1.0;
+		}
+		struct Sooner {
+			bool operator()(const ShotSection &p_l, const ShotSection &p_r) const { return p_l.from != p_r.from ? p_l.from < p_r.from : p_l.zone < p_r.zone; }
+		};
+		r_sections.sort_custom<Sooner>();
+		const double start = r_sections[0].from;
+		LocalVector<double> edges;
+		for (ShotSection &s : r_sections) {
+			s.from -= start;
+			s.to -= start;
+			edges.push_back(s.from);
+			edges.push_back(s.to);
+		}
+		edges.sort();
+		double left = MAX(p_power, 0.0);
+		double stopped = -1.0;
+		for (uint32_t k = 0; k + 1 < edges.size() && stopped < 0.0; ++k) {
+			const double wide = edges[k + 1] - edges[k];
+			if (wide <= 0.0) {
+				continue;
+			}
+			const double mid = edges[k] + wide * 0.5;
+			double soaks = 0.0;
+			for (const ShotSection &s : r_sections) {
+				if (s.from <= mid && s.to >= mid) {
+					soaks = MAX(soaks, p_parts[s.part].soaks);
+				}
+			}
+			if (soaks * wide > left) {
+				stopped = edges[k] + left / soaks;
+			}
+			left -= soaks * wide;
+		}
+		if (stopped >= 0.0) {
+			uint32_t kept = 0;
+			while (kept < r_sections.size() && r_sections[kept].from <= stopped) {
+				r_sections[kept].to = MIN(r_sections[kept].to, stopped);
+				++kept;
+			}
+			r_sections.resize(kept);
+		}
+		return stopped;
 	}
 
 	// A shot by the move in `p_attacker` striking `r_target`, in the head or not: the one rule for it. No
@@ -1816,6 +1910,67 @@ struct Walker {
 		r_damage = p_head ? m.head_damage : m.damage;
 		r_target = take_hit(r_target, m, away, r_reaction);
 		return p_head ? HIT_HEAD : HIT_STRUCK;
+	}
+
+	// Where the line on through `p_a` and `p_b` goes into a capsule and out of it, as fractions of the way between them.
+	static bool _capsule_span(const Vector3 &p_a, const Vector3 &p_b, const Vector3 &p_lo, const Vector3 &p_hi, double p_radius, double &r_in, double &r_out) {
+		const Vector3 d = p_b - p_a;
+		const double dd = d.length_squared();
+		bool met = false;
+		auto take = [&](double p_in, double p_out) {
+			r_in = met ? MIN(r_in, p_in) : p_in;
+			r_out = met ? MAX(r_out, p_out) : p_out;
+			met = true;
+		};
+		for (const Vector3 &end : { p_lo, p_hi }) {
+			const Vector3 m = p_a - end;
+			const double b = m.dot(d);
+			const double disc = b * b - dd * (m.length_squared() - p_radius * p_radius);
+			if (disc > 0.0) {
+				const double root = Math::sqrt(disc);
+				take((-b - root) / dd, (-b + root) / dd);
+			}
+		}
+		const Vector3 axis = p_hi - p_lo;
+		const double len = axis.length();
+		if (len < 1e-9) {
+			return met;
+		}
+		// The cylinder between the balls: inside its side, and between its ends.
+		const Vector3 n = axis / len;
+		const Vector3 m = p_a - p_lo;
+		const double dn = d.dot(n);
+		const double mn = m.dot(n);
+		const Vector3 dp = d - n * dn;
+		const Vector3 mp = m - n * mn;
+		const double qa = dp.length_squared();
+		const double qc = mp.length_squared() - p_radius * p_radius;
+		double in = -1e300;
+		double out = 1e300;
+		if (qa > 1e-12 * dd) {
+			const double qb = mp.dot(dp);
+			const double disc = qb * qb - qa * qc;
+			if (disc <= 0.0) {
+				return met;
+			}
+			const double root = Math::sqrt(disc);
+			in = (-qb - root) / qa;
+			out = (-qb + root) / qa;
+		} else if (qc > 0.0) {
+			return met;
+		}
+		if (Math::abs(dn) > 1e-9) {
+			const double t0 = -mn / dn;
+			const double t1 = (len - mn) / dn;
+			in = MAX(in, MIN(t0, t1));
+			out = MIN(out, MAX(t0, t1));
+		} else if (mn < 0.0 || mn > len) {
+			return met;
+		}
+		if (out > in) {
+			take(in, out);
+		}
+		return met;
 	}
 
 	static double _ball_hit(const Vector3 &p_a, const Vector3 &p_b, const Vector3 &p_centre, double p_radius) {

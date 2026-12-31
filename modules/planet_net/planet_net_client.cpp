@@ -490,7 +490,8 @@ void PlanetNetClient::_gather_bodies() {
 		if (bodied_types.has(int(st.type))) {
 			const BodyShape b = BodyShape::of(st.look);
 			if (b.is_there() && st.frame == 0 && st.position.distance_squared_to(predicted.position) < 100.0) {
-				walker.add_body(st.position, b.radius, 0, Vector3(), BodyShape::facing(st.rotation, walker.up_at(st.position)) * b.half, b.height);
+				const Vector3 facing = BodyShape::facing(st.rotation, walker.up_at(st.position));
+				walker.add_body(st.position + facing * b.middle, b.radius, 0, Vector3(), facing * b.half, b.height);
 			}
 			continue;
 		}
@@ -1802,6 +1803,21 @@ Dictionary PlanetNetClient::get_entity_aim(int64_t p_id) const {
 	return PlanetNet::aim_info(_sample(uint64_t(p_id), e) ? e.aim : 0);
 }
 
+double PlanetNetClient::get_entity_since(int64_t p_id) const {
+	const Tracked *t = tracked.getptr(uint64_t(p_id));
+	if (t == nullptr || t->samples.is_empty()) {
+		return 0.0;
+	}
+	const LocalVector<Sample> &s = t->samples;
+	const double time = get_render_time();
+	uint32_t next = s.size() - 1;
+	while (next > 0 && double(s[next - 1].tick) >= time) {
+		--next;
+	}
+	const double due = double(s[next].tick) - interpolation_delay_ticks;
+	return (time - (next > 0 ? MAX(due, double(s[next - 1].tick)) : due)) / TICK_HZ;
+}
+
 int64_t PlanetNetClient::get_entity_look(int64_t p_id) const {
 	EntityState e;
 	return _sample(uint64_t(p_id), e) ? int64_t(e.look) : 0;
@@ -1845,6 +1861,7 @@ void PlanetNetClient::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("is_bodied_type", "type"), &PlanetNetClient::is_bodied_type);
 	ClassDB::bind_method(D_METHOD("get_look"), &PlanetNetClient::get_look);
 	ClassDB::bind_method(D_METHOD("get_entity_look", "id"), &PlanetNetClient::get_entity_look);
+	ClassDB::bind_method(D_METHOD("get_entity_since", "id"), &PlanetNetClient::get_entity_since);
 	ClassDB::bind_method(D_METHOD("get_predicted_velocity"), &PlanetNetClient::get_predicted_velocity);
 	ClassDB::bind_method(D_METHOD("get_predicted_mode"), &PlanetNetClient::get_predicted_mode);
 	ClassDB::bind_method(D_METHOD("is_predicted_crouching"), &PlanetNetClient::is_predicted_crouching);

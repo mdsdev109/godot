@@ -187,6 +187,7 @@ private:
 		uint8_t awareness = 0;
 		Vector3 history[HISTORY_TICKS];
 		uint32_t history_tick[HISTORY_TICKS] = {};
+		Quaternion history_rotation[HISTORY_TICKS];
 		// What it stood on that moves, and where on it (0: nothing): what a blow on it is judged by (_target_at).
 		uint64_t history_deck[HISTORY_TICKS] = {};
 		Vector3 history_berth[HISTORY_TICKS];
@@ -251,6 +252,10 @@ private:
 	bool player_hits = false;
 	HashMap<int, double> solid_types;
 	HashSet<int> bodied_types;
+	double turn_rate = 0.0;
+	// The way an entity was turned at a tick, as those see it who saw it then.
+	Quaternion _told_at(const Entity &p_entity, double p_tick) const; // as it was told then
+	Quaternion _turned_at(const Entity &p_entity, double p_tick) const;
 	// The body of an animal; not there for anything else.
 	PlanetNet::BodyShape _body_of(const PlanetNet::EntityState &p_state) const {
 		return !bodied_types.is_empty() && bodied_types.has(int(p_state.type)) ? PlanetNet::BodyShape::of(p_state.look) : PlanetNet::BodyShape();
@@ -319,22 +324,33 @@ private:
 	void _send_snapshot(int p_peer, Client &r_client);
 	void _record_history(Entity &r_entity);
 	void _resolve_swings();
-	void _strike(uint64_t p_attacker, const PlanetNet::WalkerState &p_attack, uint64_t p_target, Entity &r_target, const Vector3 &p_at, bool p_head = false, const PlanetNet::Move *p_with = nullptr);
-	void _resolve_shot(uint64_t p_attacker, Entity &r_attacker, double p_at);
 	// What a shot's path meets first (_shot_meets): the ground or a collider, or a body's hit zones -- bodies where
 	// its shooter saw them (a tick, rewound) or, for a bullet in flight, where they are now (p_at < 0).
 	struct ShotMeet {
 		bool met = false;
 		uint64_t target = 0; // 0: the ground or a collider
-		bool head = false;
+		int part = PlanetNet::PART_TRUNK; // the worst of what it struck there (_pierce)
+		LocalVector<PlanetNet::ShotSection> sections; // of one with zones of its own: all it went through, in order
+		double stopped = -1.0; // how deep in it the shot ended, -1: it came out, or there are no sections
 		Vector3 point;
 		Vector3 feet;
 		uint64_t deck = 0; // the ship whose floor or wall it met
 	};
+	void _strike(uint64_t p_attacker, const PlanetNet::WalkerState &p_attack, uint64_t p_target, Entity &r_target, const Vector3 &p_at, int p_part = PlanetNet::PART_TRUNK, const PlanetNet::Move *p_with = nullptr, const ShotMeet *p_shot = nullptr);
+	void _resolve_shot(uint64_t p_attacker, Entity &r_attacker, double p_at);
 	// What the game puts in a shot's way beside bodies and colliders (planet-demo docs/GATHERING.md): trees and
 	// boulders at any range, from its placement. Called once a shot with its whole path (PackedVector3Array);
 	// answers {point, id} for the first along it, or {}. The shot ends there, and its `shot` reports the id.
 	Callable shot_obstacles;
+	Callable zone_source;
+	PlanetNet::BodyPart body_parts[PlanetNet::PART_COUNT];
+	// What a wound by `p_move`'s shot in that part takes.
+	int _wound(const PlanetNet::Move &p_move, int p_part) const;
+	// How far into the body it met a shot goes, and the worst part it reaches there.
+	void _pierce(const PlanetNet::WalkerState &p_attack, ShotMeet &r_meet) const;
+	static void _tell_sections(const ShotMeet &p_meet, Dictionary &r_into);
+	// What the game says of a bodied entity's zones at a tick; empty: it does not know.
+	PackedFloat64Array _zones_at(uint64_t p_id, double p_tick) const;
 	bool _shot_obstacle(PlanetNet::Walker::Line &r_line, int64_t &r_id, Vector3 &r_point);
 	// Along a shot's line as its shooter sees it (`p_bend`, aboard `p_aboard`), each thing where it is drawn to them. `p_times`: when
 	// a bullet in flight is at each point, s from this tick (before it: less than 0), what is aboard a ship going on with it
@@ -527,7 +543,7 @@ public:
 	// A blow judged elsewhere (the attacker's server, against its mirror of a target owned here): applied
 	// as if struck here, the attacker's state as mirrored here (docs/SERVER_MESH.md, fighting across
 	// servers).
-	void strike(int64_t p_attacker, int64_t p_target, const Vector3 &p_at);
+	void strike(int64_t p_attacker, int64_t p_target, const Vector3 &p_at, int p_part = 0);
 	void strike_with(int64_t p_attacker, int64_t p_target, const Vector3 &p_at, int p_move, double p_power);
 
 	// A DM's flight (FLAG_NOCLIP; docs/SERVER_MESH.md, DM mode): through everything, never struck, nobody's
@@ -711,6 +727,7 @@ public:
 	void set_max_rewind_ticks(int p_ticks) { max_rewind_ticks = CLAMP(p_ticks, 0, HISTORY_TICKS - 1); }
 	int get_max_rewind_ticks() const { return max_rewind_ticks; }
 	static constexpr double TARGET_RADIUS = 0.35;
+	static constexpr double SWING_UP = 2.4; // how high over the feet of whoever strikes a blow still reaches, m
 	// What a hit does -- damage, poise damage, push, what the guard pays -- is the move's
 	// (planet_net_moves.h). A guard that cannot pay breaks, the body pushed back this hard.
 	static constexpr double GUARD_BREAK_PUSH = 4.0;
@@ -820,12 +837,30 @@ public:
 		}
 	}
 	bool is_bodied_type(int p_type) const { return bodied_types.has(p_type); }
+	// The zones a shot meets and a blow reaches of an animal: `p_source`(id, tick) -> PackedFloat64Array, capsules round its bones
+	// as its shooter saw them at that tick, 8 numbers each -- one end, the other, how thick, which part (ZonePart) --, in its own
+	// frame: right, up, back from its feet. They may lie in one another: a shot goes on through as many as its gun can (Gun::pierce). Asked only when one passes close by; turned here as it was then. Without one, or given nothing: its BodyShape.
+	void set_zone_source(const Callable &p_source) { zone_source = p_source; }
+	Callable get_zone_source() const { return zone_source; }
+	// Those zones where a shot fired by one who sees tick `p_tick` meets them, in the world: [Vector3, Vector3, radius, part] each.
+	Array get_entity_zones_at(int64_t p_id, double p_tick) const;
+	// What a part of a body is to a shot (BodyPart): how hard it is to go through, flesh 1, and what a wound there is worth.
+	void set_body_part(int p_part, double p_soaks, double p_worth);
+	// A shot from `p_from` through `p_to` into zones as above, that can go through `p_pierce` metres: {through: [{zone, part,
+	// from, to}] in order, metres from where it goes in; stopped: how deep it ended, -1 if it came out}.
+	Dictionary shot_through(const PackedFloat64Array &p_zones, const Vector3 &p_from, const Vector3 &p_to, double p_pierce) const;
+	// Which way it was turned at that tick, as it was told.
+	Quaternion get_entity_rotation_at(int64_t p_id, double p_tick) const;
+	// How fast a player's game turns an animal toward the way it is told, 1/s: smoothly, so that it is seen turned later. 0: at once.
+	void set_turn_rate(double p_rate) { turn_rate = MAX(p_rate, 0.0); }
+	double get_turn_rate() const { return turn_rate; }
 	// A body as an entity's look says it, its lower half left 0. `head`: how far ahead, how high, how thick.
-	static int64_t pack_body(double p_half, double p_radius, double p_height, const Vector3 &p_head) {
+	static int64_t pack_body(double p_half, double p_radius, double p_height, const Vector3 &p_head, double p_middle = 0.0) {
 		PlanetNet::BodyShape b;
 		b.half = p_half;
 		b.radius = p_radius;
 		b.height = p_height;
+		b.middle = p_middle;
 		b.head_ahead = p_head.x;
 		b.head_up = p_head.y;
 		b.head_radius = p_head.z;

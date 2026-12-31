@@ -262,6 +262,8 @@ struct Gun {
 	// path, judged against what is there as it gets there. speed 0: all of it at once.
 	double speed = 800.0;
 	double instant = 100.0;
+	// Metres of an animal's flesh its shot goes on through (Walker::shot_pierce): what it reaches in there it wounds.
+	double pierce = 0.0;
 
 	bool is_gun() const { return fire != ACTION_NONE; }
 };
@@ -628,6 +630,7 @@ struct MoveTable {
 		bolt.glint = true;
 		bolt.speed = 800.0; // 1.5 km in under 2 s
 		bolt.instant = 100.0; // an eighth of a second: about a connection's lag
+		bolt.pierce = 0.8; // through most animals from the side, not lengthways, nor to the middle of the largest
 		t.guns[WEAPON_SWORD].name = "sword";
 
 		t.hash = t.compute_hash();
@@ -710,6 +713,7 @@ struct MoveTable {
 			u(g.glint);
 			d(g.speed);
 			d(g.instant);
+			d(g.pierce);
 		}
 		return h;
 	}

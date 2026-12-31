@@ -70,6 +70,7 @@ Dictionary PlanetCharacter::get_gun_info(int p_weapon) {
 	d["glint"] = g.glint;
 	d["speed"] = g.speed;
 	d["instant"] = g.instant;
+	d["pierce"] = g.pierce;
 	return d;
 }
 

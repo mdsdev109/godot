@@ -585,6 +585,10 @@ public:
 	int get_entity_pose(int64_t p_id) const;
 	// The look the entity's player chose (set_look), 0 if none has reached us.
 	int64_t get_entity_look(int64_t p_id) const;
+	// Seconds since what is seen of it began to be so: its look and velocity are those of the next state from the last on --
+	// or, after a while with none (it stood still), from the interpolation delay before that, whenever that came. Less than 0:
+	// that is already here, and not yet due. What is started by it starts when the server has it start.
+	double get_entity_since(int64_t p_id) const;
 
 	Dictionary get_stats() const;
 
