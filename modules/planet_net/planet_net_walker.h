@@ -1416,7 +1416,11 @@ struct Walker {
 	// the blow leaves; `r_reaction` is the reaction move it caused, `r_damage` the health it takes (the
 	// caller keeps health: it is not walker state). Returns a HitResult.
 	uint8_t strike(const WalkerState &p_attacker, WalkerState &r_target, uint8_t &r_reaction, int &r_damage, double p_guard_break_push = 4.0) const {
-		const Move &m = move_of(p_attacker);
+		return strike(move_of(p_attacker), p_attacker, r_target, r_reaction, r_damage, p_guard_break_push);
+	}
+
+	// The same by a move that is not the one in `p_attacker`: an animal's, as hard as its size makes it.
+	uint8_t strike(const Move &m, const WalkerState &p_attacker, WalkerState &r_target, uint8_t &r_reaction, int &r_damage, double p_guard_break_push) const {
 		const Vector3 up = up_at(r_target.position);
 		// Pushed away from where the blow came from: the attacker, or where an area landed.
 		Vector3 away = r_target.position - (m.shape == SHAPE_AREA ? p_attacker.aim : p_attacker.position);

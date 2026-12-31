@@ -319,7 +319,7 @@ private:
 	void _send_snapshot(int p_peer, Client &r_client);
 	void _record_history(Entity &r_entity);
 	void _resolve_swings();
-	void _strike(uint64_t p_attacker, const PlanetNet::WalkerState &p_attack, uint64_t p_target, Entity &r_target, const Vector3 &p_at, bool p_head = false);
+	void _strike(uint64_t p_attacker, const PlanetNet::WalkerState &p_attack, uint64_t p_target, Entity &r_target, const Vector3 &p_at, bool p_head = false, const PlanetNet::Move *p_with = nullptr);
 	void _resolve_shot(uint64_t p_attacker, Entity &r_attacker, double p_at);
 	// What a shot's path meets first (_shot_meets): the ground or a collider, or a body's hit zones -- bodies where
 	// its shooter saw them (a tick, rewound) or, for a bullet in flight, where they are now (p_at < 0).
@@ -528,6 +528,7 @@ public:
 	// as if struck here, the attacker's state as mirrored here (docs/SERVER_MESH.md, fighting across
 	// servers).
 	void strike(int64_t p_attacker, int64_t p_target, const Vector3 &p_at);
+	void strike_with(int64_t p_attacker, int64_t p_target, const Vector3 &p_at, int p_move, double p_power);
 
 	// A DM's flight (FLAG_NOCLIP; docs/SERVER_MESH.md, DM mode): through everything, never struck, nobody's
 	// body; its client predicts it from the next snapshot on.

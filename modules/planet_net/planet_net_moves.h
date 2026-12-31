@@ -75,7 +75,11 @@ enum WalkerAction : uint8_t {
 	ACTION_RELOAD_BOLT = 23, // five rounds by a stripper clip
 	ACTION_DRAW_GUN = 24, // the gun off the back into the hands (FLAG_STOWED cleared at its sling tick)
 	ACTION_STOW_GUN = 25, // the gun onto the back (FLAG_STOWED set at its sling tick)
-	ACTION_COUNT = 26,
+	// An animal's blows (planet-demo docs/WILDLIFE.md, "What they do in a fight"): it has no walker, so its server says when one lands
+	// (PlanetNetServer::strike_with), and how hard for its size.
+	ACTION_BITE = 26,
+	ACTION_RAM = 27, // with its horns, its head or its fore feet: it knocks back
+	ACTION_COUNT = 28,
 };
 
 // What the walker carries (WalkerState::weapon): what its light press and its aim do.
@@ -514,6 +518,28 @@ struct MoveTable {
 		rock.guard_cost = 60;
 		rock.guard_push = 1.5;
 		rock.cancel(INTO_DODGE, 18);
+
+		// An animal's, of one a metre high at the back: a larger one's take more (strike_with's `power`). The windup is its clip's.
+		Move &bite = t.moves[ACTION_BITE];
+		bite.name = "bite";
+		bite.kind = KIND_ABILITY; // not an attack: nothing extra in the back of who runs from it
+		bite.ticks = 30;
+		bite.damage = 14;
+		bite.poise_damage = 25;
+		bite.reaction = REACT_FLINCH;
+		bite.push = 1.5;
+		bite.guard_cost = 90;
+		bite.guard_push = 1.0;
+		Move &ram = t.moves[ACTION_RAM];
+		ram.name = "ram";
+		ram.kind = KIND_ABILITY;
+		ram.ticks = 30;
+		ram.damage = 18;
+		ram.poise_damage = 50;
+		ram.reaction = REACT_STAGGER;
+		ram.push = 5.0;
+		ram.guard_cost = 160;
+		ram.guard_push = 2.5;
 
 		// Guns (planet-demo docs/SHOOTER.md). Aiming: held, over the shoulder, at 0.45 of the walk speed,
 		// facing the way of yaw (the camera's) as the guard does. A shot starts from it.

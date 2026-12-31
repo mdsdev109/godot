@@ -859,9 +859,9 @@ double PlanetNetServer::_shot_random() {
 	return double((shot_rng * 0x2545F4914F6CDD1Dull) >> 11) * (1.0 / 9007199254740992.0);
 }
 
-void PlanetNetServer::_strike(uint64_t p_attacker, const WalkerState &p_attack, uint64_t p_target, Entity &r_target, const Vector3 &p_at, bool p_head) {
+void PlanetNetServer::_strike(uint64_t p_attacker, const WalkerState &p_attack, uint64_t p_target, Entity &r_target, const Vector3 &p_at, bool p_head, const Move *p_with) {
 	const uint8_t attack = p_attack.action;
-	const Move &m = moves().get(attack);
+	const Move &m = p_with != nullptr ? *p_with : moves().get(attack);
 	const bool walks = has_walker(r_target);
 	uint8_t result = HIT_STRUCK;
 	uint8_t reaction = ACTION_NONE;
@@ -872,7 +872,7 @@ void PlanetNetServer::_strike(uint64_t p_attacker, const WalkerState &p_attack, 
 		if (m.shape == SHAPE_SHOT) {
 			result = walker.shot_strike(p_attack, ts, p_head, reaction, damage);
 		} else {
-			result = walker.strike(p_attack, ts, reaction, damage, GUARD_BREAK_PUSH);
+			result = walker.strike(m, p_attack, ts, reaction, damage, GUARD_BREAK_PUSH);
 		}
 		if (ts.deck != 0) {
 			// Struck aboard: the push is the deck's frame's.
@@ -1421,6 +1421,26 @@ void PlanetNetServer::strike(int64_t p_attacker, int64_t p_target, const Vector3
 		return;
 	}
 	_strike(uint64_t(p_attacker), walker_state(*a), uint64_t(p_target), *t, p_at);
+}
+
+// A blow by what has no walker of its own to swing -- an animal: the row `p_move`, `p_power` times as hard, landing now.
+void PlanetNetServer::strike_with(int64_t p_attacker, int64_t p_target, const Vector3 &p_at, int p_move, double p_power) {
+	Entity *a = entities.getptr(uint64_t(p_attacker));
+	Entity *t = entities.getptr(uint64_t(p_target));
+	if (a == nullptr || t == nullptr || t->mirror || t->health_max <= 0 || p_move <= ACTION_NONE || p_move >= ACTION_COUNT) {
+		return;
+	}
+	Move m = moves().get(uint8_t(p_move));
+	m.damage = uint16_t(CLAMP(Math::round(double(m.damage) * p_power), 0.0, 1000.0));
+	m.poise_damage = uint16_t(CLAMP(Math::round(double(m.poise_damage) * p_power), 0.0, 1000.0));
+	m.guard_cost = uint16_t(CLAMP(Math::round(double(m.guard_cost) * p_power), 0.0, 1000.0));
+	m.push *= CLAMP(p_power, 0.5, 1.6);
+	WalkerState from;
+	from.position = a->state.position;
+	from.rotation = a->state.rotation;
+	from.aim = a->state.position;
+	from.action = uint8_t(p_move);
+	_strike(uint64_t(p_attacker), from, uint64_t(p_target), *t, p_at, false, &m);
 }
 
 namespace {
@@ -3270,6 +3290,7 @@ void PlanetNetServer::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("get_client_input_count", "peer"), &PlanetNetServer::get_client_input_count);
 	ClassDB::bind_method(D_METHOD("get_client_key", "peer"), &PlanetNetServer::get_client_key);
 	ClassDB::bind_method(D_METHOD("strike", "attacker", "target", "at"), &PlanetNetServer::strike);
+	ClassDB::bind_method(D_METHOD("strike_with", "attacker", "target", "at", "move", "power"), &PlanetNetServer::strike_with, DEFVAL(1.0));
 	ClassDB::bind_method(D_METHOD("relay_hit", "hit"), &PlanetNetServer::relay_hit);
 	ClassDB::bind_method(D_METHOD("set_entity_noclip", "id", "on"), &PlanetNetServer::set_entity_noclip);
 	ClassDB::bind_method(D_METHOD("is_entity_noclip", "id"), &PlanetNetServer::is_entity_noclip);
