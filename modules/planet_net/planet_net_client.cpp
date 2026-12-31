@@ -1433,6 +1433,7 @@ void PlanetNetClient::_handle(const LocalVector<uint8_t> &p_data) {
 			point.z = r.f64();
 			hit["point"] = point;
 			hit["reaction"] = int(r.u8());
+			hit["part"] = int(r.u8()); // of an animal, or a head: the worst a shot reached (ZonePart)
 			if (r.ok()) {
 				emit_signal(SNAME("hit"), hit);
 			}

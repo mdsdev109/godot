@@ -549,7 +549,7 @@ void PlanetNetServer::_resolve_swings() {
 			a->swing_hits.push_back(T.key);
 			if (t.mirror) {
 				// Another server's: its owner judges the blow, told by the scripts over the mesh.
-				emit_signal(SNAME("mirror_struck"), int64_t(attacker), int64_t(T.key), then, 0);
+				emit_signal(SNAME("mirror_struck"), int64_t(attacker), int64_t(T.key), then, PackedInt32Array());
 				continue;
 			}
 			_strike(attacker, walker_state(*a), T.key, t, then);
@@ -907,8 +907,29 @@ bool PlanetNetServer::_shot_meets(const Walker::Line &p_line, const Bend &p_bend
 	return r_meet.met;
 }
 
-int PlanetNetServer::_wound(const Move &p_move, int p_part) const {
-	return int(MIN(1e6, Math::round(double(p_part == PART_HEAD ? p_move.head_damage : p_move.damage) * body_parts[p_part].worth)));
+int PlanetNetServer::_wound(const Move &p_move, int p_part, bool p_bodied) const {
+	return int(MIN(1e6, Math::round(double(p_part == PART_HEAD ? p_move.head_damage : p_move.damage) * (p_bodied ? body_parts[p_part].worth : 1.0))));
+}
+
+int PlanetNetServer::_worst(const Move &p_move, const PackedInt32Array &p_parts, bool p_bodied) const {
+	int worst = p_parts.is_empty() ? int(PART_TRUNK) : p_parts[0];
+	for (const int part : p_parts) {
+		if (_wound(p_move, part, p_bodied) > _wound(p_move, worst, p_bodied)) {
+			worst = part;
+		}
+	}
+	return worst;
+}
+
+PackedInt32Array PlanetNetServer::_parts_of(const ShotMeet &p_meet) {
+	PackedInt32Array parts;
+	for (const ShotSection &s : p_meet.sections) {
+		parts.push_back(s.part);
+	}
+	if (parts.is_empty()) {
+		parts.push_back(p_meet.part);
+	}
+	return parts;
 }
 
 void PlanetNetServer::_pierce(const WalkerState &p_attack, ShotMeet &r_meet) const {
@@ -917,12 +938,7 @@ void PlanetNetServer::_pierce(const WalkerState &p_attack, ShotMeet &r_meet) con
 	}
 	const Move &m = moves().get(p_attack.action);
 	r_meet.stopped = Walker::shot_pierce(r_meet.sections, moves().gun(p_attack.weapon).pierce, body_parts);
-	r_meet.part = r_meet.sections[0].part;
-	for (const ShotSection &s : r_meet.sections) {
-		if (_wound(m, s.part) > _wound(m, r_meet.part)) {
-			r_meet.part = s.part;
-		}
-	}
+	r_meet.part = _worst(m, _parts_of(r_meet), true); // only an animal has zones of its own
 }
 
 void PlanetNetServer::_tell_sections(const ShotMeet &p_meet, Dictionary &r_into) {
@@ -963,9 +979,9 @@ void PlanetNetServer::_shot_done(uint64_t p_shooter, const WalkerState &p_attack
 		Entity *t = entities.getptr(meet.target);
 		if (t != nullptr) {
 			if (t->mirror) {
-				emit_signal(SNAME("mirror_struck"), int64_t(p_shooter), int64_t(meet.target), meet.feet, meet.part);
+				emit_signal(SNAME("mirror_struck"), int64_t(p_shooter), int64_t(meet.target), meet.feet, _parts_of(meet));
 			} else {
-				_strike(p_shooter, p_attack, meet.target, *t, meet.point, meet.part, nullptr, &meet);
+				_strike(p_shooter, p_attack, meet.target, *t, meet.point, _parts_of(meet), nullptr, &meet);
 			}
 		}
 	}
@@ -1053,10 +1069,12 @@ double PlanetNetServer::_shot_random() {
 	return double((shot_rng * 0x2545F4914F6CDD1Dull) >> 11) * (1.0 / 9007199254740992.0);
 }
 
-void PlanetNetServer::_strike(uint64_t p_attacker, const WalkerState &p_attack, uint64_t p_target, Entity &r_target, const Vector3 &p_at, int p_part, const Move *p_with, const ShotMeet *p_shot) {
+void PlanetNetServer::_strike(uint64_t p_attacker, const WalkerState &p_attack, uint64_t p_target, Entity &r_target, const Vector3 &p_at, const PackedInt32Array &p_parts, const Move *p_with, const ShotMeet *p_shot) {
 	const uint8_t attack = p_attack.action;
 	const Move &m = p_with != nullptr ? *p_with : moves().get(attack);
 	const bool walks = has_walker(r_target);
+	const bool bodied = bodied_types.has(int(r_target.state.type));
+	const int part = _worst(m, p_parts, bodied);
 	uint8_t result = HIT_STRUCK;
 	uint8_t reaction = ACTION_NONE;
 	int damage = 0;
@@ -1064,7 +1082,7 @@ void PlanetNetServer::_strike(uint64_t p_attacker, const WalkerState &p_attack, 
 		// The one rule for a blow on a walker (Walker::strike), offline play's too; a shot's, Walker::shot_strike.
 		WalkerState ts = walker_state(r_target);
 		if (m.shape == SHAPE_SHOT) {
-			result = walker.shot_strike(p_attack, ts, p_part == PART_HEAD, reaction, damage);
+			result = walker.shot_strike(p_attack, ts, part == PART_HEAD, reaction, damage);
 		} else {
 			result = walker.strike(m, p_attack, ts, reaction, damage, GUARD_BREAK_PUSH);
 		}
@@ -1080,8 +1098,9 @@ void PlanetNetServer::_strike(uint64_t p_attacker, const WalkerState &p_attack, 
 
 	} else {
 		// A target without a walker (the dummy) has no poise and no guard: every blow lands its reaction.
-		damage = m.shape == SHAPE_SHOT ? _wound(m, p_part) : m.damage;
-		result = m.shape == SHAPE_SHOT && p_part == PART_HEAD ? HIT_HEAD : HIT_STRUCK;
+		damage = m.shape == SHAPE_SHOT ? _wound(m, part, bodied) : m.damage;
+		// Of an animal, what is worth twice a plain wound is told as a head is: its heart, not its skull.
+		result = m.shape == SHAPE_SHOT && (bodied ? body_parts[part].worth >= 2.0 : part == PART_HEAD) ? HIT_HEAD : HIT_STRUCK;
 		reaction = Walker::reaction_move(m.reaction);
 		if (reaction != ACTION_NONE) {
 			r_target.react = moves().get(reaction).ticks;
@@ -1118,6 +1137,7 @@ void PlanetNetServer::_strike(uint64_t p_attacker, const WalkerState &p_attack, 
 	w.f64(p_at.y);
 	w.f64(p_at.z);
 	w.u8(reaction);
+	w.u8(uint8_t(part));
 	// To each client that sees either end, and to both.
 	for (KeyValue<int, Client> &C : clients) {
 		const Client &c = C.value;
@@ -1141,7 +1161,9 @@ void PlanetNetServer::_strike(uint64_t p_attacker, const WalkerState &p_attack, 
 	hit["point"] = p_at;
 	hit["reaction"] = int(reaction);
 	hit["tick"] = int(tick);
-	hit["part"] = p_part;
+	hit["part"] = part;
+	hit["parts"] = p_parts; // every one a shot reached, a zone each, in order; none of a blow
+	hit["poise"] = int(m.poise_damage);
 	if (p_shot != nullptr) {
 		_tell_sections(*p_shot, hit);
 	}
@@ -1600,6 +1622,7 @@ void PlanetNetServer::relay_hit(const Dictionary &p_hit) {
 	w.f64(at.y);
 	w.f64(at.z);
 	w.u8(uint8_t(int(p_hit.get("reaction", 0))));
+	w.u8(uint8_t(int(p_hit.get("part", 0))));
 	for (KeyValue<int, Client> &C : clients) {
 		const Client &c = C.value;
 		if (!c.welcomed) {
@@ -1614,14 +1637,16 @@ void PlanetNetServer::relay_hit(const Dictionary &p_hit) {
 	}
 }
 
-void PlanetNetServer::strike(int64_t p_attacker, int64_t p_target, const Vector3 &p_at, int p_part) {
-	ERR_FAIL_INDEX(p_part, int(PART_COUNT));
+void PlanetNetServer::strike(int64_t p_attacker, int64_t p_target, const Vector3 &p_at, const PackedInt32Array &p_parts) {
+	for (const int part : p_parts) {
+		ERR_FAIL_INDEX(part, int(PART_COUNT));
+	}
 	Entity *a = entities.getptr(uint64_t(p_attacker));
 	Entity *t = entities.getptr(uint64_t(p_target));
 	if (a == nullptr || t == nullptr || t->mirror || t->health_max <= 0) {
 		return;
 	}
-	_strike(uint64_t(p_attacker), walker_state(*a), uint64_t(p_target), *t, p_at, p_part);
+	_strike(uint64_t(p_attacker), walker_state(*a), uint64_t(p_target), *t, p_at, p_parts);
 }
 
 // A blow by what has no walker of its own to swing -- an animal: the row `p_move`, `p_power` times as hard, landing now.
@@ -1641,7 +1666,7 @@ void PlanetNetServer::strike_with(int64_t p_attacker, int64_t p_target, const Ve
 	from.rotation = a->state.rotation;
 	from.aim = a->state.position;
 	from.action = uint8_t(p_move);
-	_strike(uint64_t(p_attacker), from, uint64_t(p_target), *t, p_at, PART_TRUNK, &m);
+	_strike(uint64_t(p_attacker), from, uint64_t(p_target), *t, p_at, PackedInt32Array(), &m);
 }
 
 namespace {
@@ -3499,7 +3524,7 @@ void PlanetNetServer::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("is_client_standby", "peer"), &PlanetNetServer::is_client_standby);
 	ClassDB::bind_method(D_METHOD("get_client_input_count", "peer"), &PlanetNetServer::get_client_input_count);
 	ClassDB::bind_method(D_METHOD("get_client_key", "peer"), &PlanetNetServer::get_client_key);
-	ClassDB::bind_method(D_METHOD("strike", "attacker", "target", "at", "part"), &PlanetNetServer::strike, DEFVAL(0));
+	ClassDB::bind_method(D_METHOD("strike", "attacker", "target", "at", "parts"), &PlanetNetServer::strike, DEFVAL(PackedInt32Array()));
 	ClassDB::bind_method(D_METHOD("strike_with", "attacker", "target", "at", "move", "power"), &PlanetNetServer::strike_with, DEFVAL(1.0));
 	ClassDB::bind_method(D_METHOD("relay_hit", "hit"), &PlanetNetServer::relay_hit);
 	ClassDB::bind_method(D_METHOD("set_entity_noclip", "id", "on"), &PlanetNetServer::set_entity_noclip);
@@ -3535,7 +3560,7 @@ void PlanetNetServer::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("load_regions", "keys"), &PlanetNetServer::load_regions);
 	ClassDB::bind_method(D_METHOD("add_world_change", "id", "point", "data"), &PlanetNetServer::add_world_change);
 	ClassDB::bind_method(D_METHOD("get_entities_in_region", "key"), &PlanetNetServer::get_entities_in_region);
-	ADD_SIGNAL(MethodInfo("mirror_struck", PropertyInfo(Variant::INT, "attacker"), PropertyInfo(Variant::INT, "target"), PropertyInfo(Variant::VECTOR3, "at"), PropertyInfo(Variant::INT, "part")));
+	ADD_SIGNAL(MethodInfo("mirror_struck", PropertyInfo(Variant::INT, "attacker"), PropertyInfo(Variant::INT, "target"), PropertyInfo(Variant::VECTOR3, "at"), PropertyInfo(Variant::PACKED_INT32_ARRAY, "parts")));
 	ADD_SIGNAL(MethodInfo("command_received", PropertyInfo(Variant::INT, "peer"), PropertyInfo(Variant::INT, "entity_id"), PropertyInfo(Variant::STRING, "line")));
 	BIND_CONSTANT(MESSAGE_INFO);
 	BIND_CONSTANT(MESSAGE_ERROR);

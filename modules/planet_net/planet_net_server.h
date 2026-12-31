@@ -336,7 +336,7 @@ private:
 		Vector3 feet;
 		uint64_t deck = 0; // the ship whose floor or wall it met
 	};
-	void _strike(uint64_t p_attacker, const PlanetNet::WalkerState &p_attack, uint64_t p_target, Entity &r_target, const Vector3 &p_at, int p_part = PlanetNet::PART_TRUNK, const PlanetNet::Move *p_with = nullptr, const ShotMeet *p_shot = nullptr);
+	void _strike(uint64_t p_attacker, const PlanetNet::WalkerState &p_attack, uint64_t p_target, Entity &r_target, const Vector3 &p_at, const PackedInt32Array &p_parts = PackedInt32Array(), const PlanetNet::Move *p_with = nullptr, const ShotMeet *p_shot = nullptr);
 	void _resolve_shot(uint64_t p_attacker, Entity &r_attacker, double p_at);
 	// What the game puts in a shot's way beside bodies and colliders (planet-demo docs/GATHERING.md): trees and
 	// boulders at any range, from its placement. Called once a shot with its whole path (PackedVector3Array);
@@ -344,8 +344,11 @@ private:
 	Callable shot_obstacles;
 	Callable zone_source;
 	PlanetNet::BodyPart body_parts[PlanetNet::PART_COUNT];
-	// What a wound by `p_move`'s shot in that part takes.
-	int _wound(const PlanetNet::Move &p_move, int p_part) const;
+	// What a wound by `p_move`'s shot in that part takes: of an animal (a body of its own) by what the part is worth, of others by the move alone.
+	int _wound(const PlanetNet::Move &p_move, int p_part, bool p_bodied) const;
+	// The worst of the parts a shot reached, and all of them, a zone each, in order.
+	int _worst(const PlanetNet::Move &p_move, const PackedInt32Array &p_parts, bool p_bodied) const;
+	static PackedInt32Array _parts_of(const ShotMeet &p_meet);
 	// How far into the body it met a shot goes, and the worst part it reaches there.
 	void _pierce(const PlanetNet::WalkerState &p_attack, ShotMeet &r_meet) const;
 	static void _tell_sections(const ShotMeet &p_meet, Dictionary &r_into);
@@ -543,7 +546,7 @@ public:
 	// A blow judged elsewhere (the attacker's server, against its mirror of a target owned here): applied
 	// as if struck here, the attacker's state as mirrored here (docs/SERVER_MESH.md, fighting across
 	// servers).
-	void strike(int64_t p_attacker, int64_t p_target, const Vector3 &p_at, int p_part = 0);
+	void strike(int64_t p_attacker, int64_t p_target, const Vector3 &p_at, const PackedInt32Array &p_parts = PackedInt32Array());
 	void strike_with(int64_t p_attacker, int64_t p_target, const Vector3 &p_at, int p_move, double p_power);
 
 	// A DM's flight (FLAG_NOCLIP; docs/SERVER_MESH.md, DM mode): through everything, never struck, nobody's

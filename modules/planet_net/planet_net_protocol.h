@@ -60,7 +60,7 @@ constexpr int CHANNEL_STATE = 1;
 constexpr int CHANNEL_WORLD = 2;
 constexpr int CHANNEL_COUNT = 3;
 
-constexpr uint16_t PROTOCOL_VERSION = 36; // 36: a shot goes where its shooter saw it aimed, aboard or not, and is told of with its way; 34: a ship keeps the speed it is set to, and its controls can be locked; 33: it turns about all three of its axes; 31: the sea carries what is in it, guns are used in it (the same wire, another walker)
+constexpr uint16_t PROTOCOL_VERSION = 37; // 37: a hit tells which part of it; 36: a shot goes where its shooter saw it aimed, aboard or not, and is told of with its way; 34: a ship keeps the speed it is set to, and its controls can be locked; 33: it turns about all three of its axes; 31: the sea carries what is in it, guns are used in it (the same wire, another walker)
 
 enum MessageType : uint8_t {
 	MSG_HELLO = 1, // client -> server: u16 version, u8 flags (HelloFlags), u16 n, n bytes of player key
@@ -89,7 +89,8 @@ enum MessageType : uint8_t {
 	MSG_LOOK, // client -> server, control: u64 look. How my player is drawn (EntityState::look).
 	MSG_HIT, // server -> client, control: u64 attacker, u64 target, u8 result (HitResult), u8 attack
 	//          (WalkerAction), u16 damage, u16 health left, f64 x3 where the target was struck,
-	//          u8 the reaction move it caused (0: none -- its poise took it)
+	//          u8 the reaction move it caused (0: none -- its poise took it),
+	//          u8 the part of its body (a zone's; 0 for a blow or a body without zones)
 	MSG_CAST, // server -> client, control: u64 caster, u8 move, f64 x3 where it lands, u32 tick it started,
 	//           f64 x3 where it stopped, f32 speed, f32 x3 the way it went from the
 	//           muzzle as its shooter saw it (a shot's). An aimed move (SHAPE_AREA) begun, for drawing its area through
