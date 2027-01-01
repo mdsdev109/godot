@@ -111,5 +111,8 @@
 		<member name="trees_picked" type="int" setter="set_trees_picked" getter="get_trees_picked" default="4">
 			How many of [member trees] a planet has. Which, it picks by its seed.
 		</member>
+		<member name="wildlife" type="Resource" setter="set_wildlife" getter="get_wildlife">
+			Which animals may live here, and how many: a resource of the game's own. Nothing in the engine reads it.
+		</member>
 	</members>
 </class>

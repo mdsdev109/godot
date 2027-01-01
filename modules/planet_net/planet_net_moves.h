@@ -75,7 +75,11 @@ enum WalkerAction : uint8_t {
 	ACTION_RELOAD_BOLT = 23, // five rounds by a stripper clip
 	ACTION_DRAW_GUN = 24, // the gun off the back into the hands (FLAG_STOWED cleared at its sling tick)
 	ACTION_STOW_GUN = 25, // the gun onto the back (FLAG_STOWED set at its sling tick)
-	ACTION_COUNT = 26,
+	// An animal's blows (planet-demo docs/WILDLIFE.md, "What they do in a fight"): it has no walker, so its server says when one lands
+	// (PlanetNetServer::strike_with), and how hard for its size.
+	ACTION_BITE = 26,
+	ACTION_RAM = 27, // with its horns, its head or its fore feet: it knocks back
+	ACTION_COUNT = 28,
 };
 
 // What the walker carries (WalkerState::weapon): what its light press and its aim do.
@@ -258,6 +262,8 @@ struct Gun {
 	// path, judged against what is there as it gets there. speed 0: all of it at once.
 	double speed = 800.0;
 	double instant = 100.0;
+	// Metres of an animal's flesh its shot goes on through (Walker::shot_pierce): what it reaches in there it wounds.
+	double pierce = 0.0;
 
 	bool is_gun() const { return fire != ACTION_NONE; }
 };
@@ -515,6 +521,28 @@ struct MoveTable {
 		rock.guard_push = 1.5;
 		rock.cancel(INTO_DODGE, 18);
 
+		// An animal's, of one a metre high at the back: a larger one's take more (strike_with's `power`). The windup is its clip's.
+		Move &bite = t.moves[ACTION_BITE];
+		bite.name = "bite";
+		bite.kind = KIND_ABILITY; // not an attack: nothing extra in the back of who runs from it
+		bite.ticks = 30;
+		bite.damage = 14;
+		bite.poise_damage = 25;
+		bite.reaction = REACT_FLINCH;
+		bite.push = 1.5;
+		bite.guard_cost = 90;
+		bite.guard_push = 1.0;
+		Move &ram = t.moves[ACTION_RAM];
+		ram.name = "ram";
+		ram.kind = KIND_ABILITY;
+		ram.ticks = 30;
+		ram.damage = 18;
+		ram.poise_damage = 50;
+		ram.reaction = REACT_STAGGER;
+		ram.push = 5.0;
+		ram.guard_cost = 160;
+		ram.guard_push = 2.5;
+
 		// Guns (planet-demo docs/SHOOTER.md). Aiming: held, over the shoulder, at 0.45 of the walk speed,
 		// facing the way of yaw (the camera's) as the guard does. A shot starts from it.
 		Move &aim = t.moves[ACTION_AIM];
@@ -602,6 +630,7 @@ struct MoveTable {
 		bolt.glint = true;
 		bolt.speed = 800.0; // 1.5 km in under 2 s
 		bolt.instant = 100.0; // an eighth of a second: about a connection's lag
+		bolt.pierce = 0.8; // through most animals from the side, not lengthways, nor to the middle of the largest
 		t.guns[WEAPON_SWORD].name = "sword";
 
 		t.hash = t.compute_hash();
@@ -684,6 +713,7 @@ struct MoveTable {
 			u(g.glint);
 			d(g.speed);
 			d(g.instant);
+			d(g.pierce);
 		}
 		return h;
 	}

@@ -39,6 +39,7 @@
 
 #include "core/math/planet_det_math.h"
 #include "planet_bend.h"
+#include "planet_net_body.h"
 #include "planet_net_moves.h"
 #include "planet_water.h"
 #include "core/math/quaternion.h"
@@ -610,6 +611,9 @@ struct Walker {
 	// cylinder BODY_HEIGHT tall round each.
 	LocalVector<Vector3> body_feet;
 	LocalVector<double> body_radii;
+	// An animal's (BodyShape) lies along the ground: half its length, the way it faces -- none for a person's -- and how tall it is.
+	LocalVector<Vector3> body_along;
+	LocalVector<double> body_tall;
 	// For each, what it stands on that moves (0: nothing) and its place there, by which one aboard the same meets it:
 	// where that is in the world is the deck's business (add_body).
 	LocalVector<uint64_t> body_decks;
@@ -617,14 +621,18 @@ struct Walker {
 	void clear_bodies() {
 		body_feet.clear();
 		body_radii.clear();
+		body_along.clear();
+		body_tall.clear();
 		body_decks.clear();
 		body_berths.clear();
 	}
 	// After the decks are set. `p_feet` its place in the world, for one whose deck is not here.
-	void add_body(const Vector3 &p_feet, double p_radius, uint64_t p_deck = 0, const Vector3 &p_berth = Vector3()) {
+	void add_body(const Vector3 &p_feet, double p_radius, uint64_t p_deck = 0, const Vector3 &p_berth = Vector3(), const Vector3 &p_along = Vector3(), double p_tall = BODY_HEIGHT) {
 		const Deck *d = p_deck != 0 ? deck_of(p_deck) : nullptr;
 		body_feet.push_back(d != nullptr ? d->xf.xform(p_berth) : p_feet);
 		body_radii.push_back(p_radius);
+		body_along.push_back(p_along);
+		body_tall.push_back(p_tall);
 		body_decks.push_back(d != nullptr ? p_deck : 0);
 		body_berths.push_back(p_berth);
 	}
@@ -1408,7 +1416,11 @@ struct Walker {
 	// the blow leaves; `r_reaction` is the reaction move it caused, `r_damage` the health it takes (the
 	// caller keeps health: it is not walker state). Returns a HitResult.
 	uint8_t strike(const WalkerState &p_attacker, WalkerState &r_target, uint8_t &r_reaction, int &r_damage, double p_guard_break_push = 4.0) const {
-		const Move &m = move_of(p_attacker);
+		return strike(move_of(p_attacker), p_attacker, r_target, r_reaction, r_damage, p_guard_break_push);
+	}
+
+	// The same by a move that is not the one in `p_attacker`: an animal's, as hard as its size makes it.
+	uint8_t strike(const Move &m, const WalkerState &p_attacker, WalkerState &r_target, uint8_t &r_reaction, int &r_damage, double p_guard_break_push) const {
 		const Vector3 up = up_at(r_target.position);
 		// Pushed away from where the blow came from: the attacker, or where an area landed.
 		Vector3 away = r_target.position - (m.shape == SHAPE_AREA ? p_attacker.aim : p_attacker.position);
@@ -1757,6 +1769,166 @@ struct Walker {
 		return r_head ? head : trunk;
 	}
 
+	// The point nearest `p_to` of the line `p_along` either way of `p_middle`.
+	static Vector3 nearest_along(const Vector3 &p_middle, const Vector3 &p_along, const Vector3 &p_to) {
+		const double ll = p_along.length_squared();
+		return ll > 1e-12 ? p_middle + p_along * CLAMP((p_to - p_middle).dot(p_along) / ll, -1.0, 1.0) : p_middle;
+	}
+
+	// The same as shot_body of an animal standing at `p_feet`, facing `p_forward`: its head, its trunk, the neck between
+	// them, and its legs, fore and hind.
+	static double shot_animal(const Vector3 &p_a, const Vector3 &p_b, const Vector3 &p_feet, const Vector3 &p_up, const Vector3 &p_forward, const BodyShape &p_body, bool &r_head) {
+		const Vector3 stands = p_feet + p_forward * p_body.middle;
+		const Vector3 middle = stands + p_up * MAX(p_body.height - p_body.radius, p_body.radius);
+		const Vector3 fore = middle + p_forward * p_body.half;
+		const Vector3 hind = middle - p_forward * p_body.half;
+		const Vector3 head_at = p_feet + p_forward * p_body.head_ahead + p_up * p_body.head_up;
+		const double leg = p_body.radius * 0.35;
+		double body = -1.0;
+		auto take = [&body](double p_t) {
+			if (p_t >= 0.0 && (body < 0.0 || p_t < body)) {
+				body = p_t;
+			}
+		};
+		take(_capsule_hit(p_a, p_b, hind, fore, p_body.radius));
+		take(_capsule_hit(p_a, p_b, fore, head_at, MIN(p_body.head_radius, p_body.radius) * 0.8));
+		take(_capsule_hit(p_a, p_b, stands + p_forward * p_body.half + p_up * leg, fore, leg));
+		take(_capsule_hit(p_a, p_b, stands - p_forward * p_body.half + p_up * leg, hind, leg));
+		const double head = p_body.head_radius > 0.0 ? _ball_hit(p_a, p_b, head_at, p_body.head_radius) : -1.0;
+		r_head = head >= 0.0 && (body < 0.0 || head <= body + 1e-9);
+		return r_head ? head : body;
+	}
+
+	// The zones of one that has its own (PlanetNetServer::set_zone_source): capsules and boxes, ZONE_SIZE numbers each -- one end,
+	// the other, how thick, which part of it (BodyPart), and of a box how far it goes to either side of that line, square to it (a
+	// capsule: zero) -- in its frame. A box is as thick either way across that; a capsule is round. A shot goes on through them:
+	// they may lie in one another.
+	static constexpr int ZONE_SIZE = 11;
+
+	// Where the line through `p_a` and `p_b` is in the box round `p_from`-`p_to`, `p_wide` to either side and `p_thick` across, as
+	// fractions of a-b. False if it goes by.
+	static bool _box_span(const Vector3 &p_a, const Vector3 &p_b, const Vector3 &p_from, const Vector3 &p_to, const Vector3 &p_wide, double p_thick, double &r_in, double &r_out) {
+		const Vector3 half = (p_to - p_from) * 0.5;
+		const Vector3 across = half.cross(p_wide);
+		const double size = across.length();
+		if (size < 1e-12) {
+			return false;
+		}
+		const Vector3 sides[3] = { half, p_wide, across * (p_thick / size) };
+		const Vector3 at = p_a - (p_from + p_to) * 0.5;
+		const Vector3 way = p_b - p_a;
+		r_in = -1e300;
+		r_out = 1e300;
+		for (const Vector3 &side : sides) {
+			const double far = side.length_squared();
+			const double from = at.dot(side);
+			const double goes = way.dot(side);
+			if (Math::abs(goes) < 1e-15) {
+				if (Math::abs(from) > far) {
+					return false;
+				}
+				continue;
+			}
+			const double one = (-far - from) / goes;
+			const double other = (far - from) / goes;
+			r_in = MAX(r_in, MIN(one, other));
+			r_out = MIN(r_out, MAX(one, other));
+		}
+		return r_out > r_in;
+	}
+
+	// Those the line `p_a`-`p_b` goes through, added to `r_sections` in metres along the shot, `p_along` of them behind `p_a`. A
+	// zone already there from the piece of the path before goes on. `p_on`: the path ends in `p_b`, but not the shot.
+	static void shot_through(const Vector3 &p_a, const Vector3 &p_b, double p_along, bool p_on, const Vector3 &p_feet, const Basis &p_turned, const double *p_zones, int p_count, LocalVector<ShotSection> &r_sections) {
+		const double length = p_a.distance_to(p_b);
+		if (length < 1e-9) {
+			return;
+		}
+		for (int i = 0; i < p_count; ++i) {
+			const double *z = p_zones + i * ZONE_SIZE;
+			double in = 0.0;
+			double out = 0.0;
+			const Vector3 from = p_feet + p_turned.xform(Vector3(z[0], z[1], z[2]));
+			const Vector3 to = p_feet + p_turned.xform(Vector3(z[3], z[4], z[5]));
+			const Vector3 wide(z[8], z[9], z[10]);
+			if (wide == Vector3() ? !_capsule_span(p_a, p_b, from, to, z[6], in, out) : !_box_span(p_a, p_b, from, to, p_turned.xform(wide), z[6], in, out)) {
+				continue;
+			}
+			in = MAX(in, 0.0);
+			out = p_on ? out : MIN(out, 1.0);
+			if (out <= in) {
+				continue;
+			}
+			ShotSection s;
+			s.zone = i;
+			s.part = CLAMP(int(z[7]), 0, PART_COUNT - 1);
+			s.from = p_along + in * length;
+			s.to = p_along + out * length;
+			bool known = false;
+			for (ShotSection &had : r_sections) {
+				if (had.zone == i) {
+					had.from = MIN(had.from, s.from);
+					had.to = MAX(had.to, s.to);
+					known = true;
+				}
+			}
+			if (!known) {
+				r_sections.push_back(s);
+			}
+		}
+	}
+
+	// How far a shot that goes through `p_power` metres of plain flesh gets through what is on its way: `r_sections` in the
+	// order it comes to them, measured from where it goes in, without those it does not reach, the last cut where it stops.
+	// Where zones lie in one another it is in the hardest of them, once; between them (the legs) nothing stops it. Returns how
+	// deep it stopped, -1 if it came out.
+	static double shot_pierce(LocalVector<ShotSection> &r_sections, double p_power, const BodyPart *p_parts) {
+		if (r_sections.is_empty()) {
+			return -1.0;
+		}
+		struct Sooner {
+			bool operator()(const ShotSection &p_l, const ShotSection &p_r) const { return p_l.from != p_r.from ? p_l.from < p_r.from : p_l.zone < p_r.zone; }
+		};
+		r_sections.sort_custom<Sooner>();
+		const double start = r_sections[0].from;
+		LocalVector<double> edges;
+		for (ShotSection &s : r_sections) {
+			s.from -= start;
+			s.to -= start;
+			edges.push_back(s.from);
+			edges.push_back(s.to);
+		}
+		edges.sort();
+		double left = MAX(p_power, 0.0);
+		double stopped = -1.0;
+		for (uint32_t k = 0; k + 1 < edges.size() && stopped < 0.0; ++k) {
+			const double wide = edges[k + 1] - edges[k];
+			if (wide <= 0.0) {
+				continue;
+			}
+			const double mid = edges[k] + wide * 0.5;
+			double soaks = 0.0;
+			for (const ShotSection &s : r_sections) {
+				if (s.from <= mid && s.to >= mid) {
+					soaks = MAX(soaks, p_parts[s.part].soaks);
+				}
+			}
+			if (soaks * wide > left) {
+				stopped = edges[k] + left / soaks;
+			}
+			left -= soaks * wide;
+		}
+		if (stopped >= 0.0) {
+			uint32_t kept = 0;
+			while (kept < r_sections.size() && r_sections[kept].from <= stopped) {
+				r_sections[kept].to = MIN(r_sections[kept].to, stopped);
+				++kept;
+			}
+			r_sections.resize(kept);
+		}
+		return stopped;
+	}
+
 	// A shot by the move in `p_attacker` striking `r_target`, in the head or not: the one rule for it. No
 	// guard stops it and no back doubles it; a roll's untouchable ticks do not let it through (a roll lowers
 	// the head instead: low_body), a body down or dead does. Its damage (the head's in the head), and its poise
@@ -1775,6 +1947,67 @@ struct Walker {
 		r_damage = p_head ? m.head_damage : m.damage;
 		r_target = take_hit(r_target, m, away, r_reaction);
 		return p_head ? HIT_HEAD : HIT_STRUCK;
+	}
+
+	// Where the line on through `p_a` and `p_b` goes into a capsule and out of it, as fractions of the way between them.
+	static bool _capsule_span(const Vector3 &p_a, const Vector3 &p_b, const Vector3 &p_lo, const Vector3 &p_hi, double p_radius, double &r_in, double &r_out) {
+		const Vector3 d = p_b - p_a;
+		const double dd = d.length_squared();
+		bool met = false;
+		auto take = [&](double p_in, double p_out) {
+			r_in = met ? MIN(r_in, p_in) : p_in;
+			r_out = met ? MAX(r_out, p_out) : p_out;
+			met = true;
+		};
+		for (const Vector3 &end : { p_lo, p_hi }) {
+			const Vector3 m = p_a - end;
+			const double b = m.dot(d);
+			const double disc = b * b - dd * (m.length_squared() - p_radius * p_radius);
+			if (disc > 0.0) {
+				const double root = Math::sqrt(disc);
+				take((-b - root) / dd, (-b + root) / dd);
+			}
+		}
+		const Vector3 axis = p_hi - p_lo;
+		const double len = axis.length();
+		if (len < 1e-9) {
+			return met;
+		}
+		// The cylinder between the balls: inside its side, and between its ends.
+		const Vector3 n = axis / len;
+		const Vector3 m = p_a - p_lo;
+		const double dn = d.dot(n);
+		const double mn = m.dot(n);
+		const Vector3 dp = d - n * dn;
+		const Vector3 mp = m - n * mn;
+		const double qa = dp.length_squared();
+		const double qc = mp.length_squared() - p_radius * p_radius;
+		double in = -1e300;
+		double out = 1e300;
+		if (qa > 1e-12 * dd) {
+			const double qb = mp.dot(dp);
+			const double disc = qb * qb - qa * qc;
+			if (disc <= 0.0) {
+				return met;
+			}
+			const double root = Math::sqrt(disc);
+			in = (-qb - root) / qa;
+			out = (-qb + root) / qa;
+		} else if (qc > 0.0) {
+			return met;
+		}
+		if (Math::abs(dn) > 1e-9) {
+			const double t0 = -mn / dn;
+			const double t1 = (len - mn) / dn;
+			in = MAX(in, MIN(t0, t1));
+			out = MIN(out, MAX(t0, t1));
+		} else if (mn < 0.0 || mn > len) {
+			return met;
+		}
+		if (out > in) {
+			take(in, out);
+		}
+		return met;
 	}
 
 	static double _ball_hit(const Vector3 &p_a, const Vector3 &p_b, const Vector3 &p_centre, double p_radius) {
@@ -2422,7 +2655,7 @@ private:
 		w.clear_bodies();
 		for (uint32_t i = 0; i < body_feet.size(); ++i) {
 			const bool with = i < body_decks.size() && body_decks[i] == p_deck.id;
-			w.add_body(with ? body_berths[i] : p_deck.xf.xform_inv(body_feet[i]), body_radii[i]);
+			w.add_body(with ? body_berths[i] : p_deck.xf.xform_inv(body_feet[i]), body_radii[i], 0, Vector3(), p_deck.xf.basis.xform_inv(body_along[i]), body_tall[i]);
 		}
 		return w;
 	}
@@ -3099,9 +3332,10 @@ private:
 	Vector3 _round_bodies(const Vector3 &p_feet, const Vector3 &p_up, const Vector3 &p_velocity, double p_dt) const {
 		Vector3 v = p_velocity;
 		for (uint32_t i = 0; i < body_feet.size(); ++i) {
-			const Vector3 d = p_feet - body_feet[i];
+			// Of a long one, the part of it nearest.
+			const Vector3 d = p_feet - nearest_along(body_feet[i], body_along[i], p_feet);
 			const double dv = d.dot(p_up);
-			if (dv > BODY_HEIGHT || dv < -BODY_HEIGHT) {
+			if (dv > body_tall[i] || dv < -BODY_HEIGHT) {
 				continue;
 			}
 			Vector3 dh = d - p_up * dv;

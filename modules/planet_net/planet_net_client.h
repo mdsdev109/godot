@@ -186,6 +186,7 @@ private:
 	uint64_t look = 0;
 	void _send_look();
 	HashMap<int, double> solid_types;
+	HashSet<int> bodied_types;
 	void _gather_bodies();
 	// What floats (planet-demo docs/SWIMMING.md): its shapes, as the server has them; the decks near the player at a
 	// predicted tick, as far as this client knows; and how far the sea has gone, up or down, between the moment a
@@ -316,6 +317,16 @@ public:
 		}
 		return d;
 	}
+	// Entities of these types have bodies of their own (PlanetNet::BodyShape, in their look): animals. As solid as the types
+	// above, and shot and struck where that is. Server and clients must name the same.
+	void set_bodied_type(int p_type, bool p_on = true) {
+		if (p_on) {
+			bodied_types.insert(p_type);
+		} else {
+			bodied_types.erase(p_type);
+		}
+	}
+	bool is_bodied_type(int p_type) const { return bodied_types.has(p_type); }
 	void set_look(int64_t p_look);
 	int64_t get_look() const { return int64_t(look); }
 
@@ -574,6 +585,10 @@ public:
 	int get_entity_pose(int64_t p_id) const;
 	// The look the entity's player chose (set_look), 0 if none has reached us.
 	int64_t get_entity_look(int64_t p_id) const;
+	// Seconds since what is seen of it began to be so: its look and velocity are those of the next state from the last on --
+	// or, after a while with none (it stood still), from the interpolation delay before that, whenever that came. Less than 0:
+	// that is already here, and not yet due. What is started by it starts when the server has it start.
+	double get_entity_since(int64_t p_id) const;
 
 	Dictionary get_stats() const;
 

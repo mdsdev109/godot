@@ -78,12 +78,10 @@ public:
 	// Other bodies it cannot walk through (Walker::body_feet): where one stands, and its radius. Set
 	// them again before each step as they move.
 	void add_body(const Vector3 &p_feet, double p_radius) {
-		walker.body_feet.push_back(p_feet);
-		walker.body_radii.push_back(p_radius);
+		walker.add_body(p_feet, p_radius);
 	}
 	void clear_bodies() {
-		walker.body_feet.clear();
-		walker.body_radii.clear();
+		walker.clear_bodies();
 	}
 	void clear_carves() {
 		walker.carve_centres.clear();

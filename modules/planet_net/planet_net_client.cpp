@@ -479,7 +479,7 @@ void PlanetNetClient::poll(double p_delta) {
 // knows: touching another body, a prediction can be corrected.
 void PlanetNetClient::_gather_bodies() {
 	walker.clear_bodies();
-	if (solid_types.is_empty()) {
+	if (solid_types.is_empty() && bodied_types.is_empty()) {
 		return;
 	}
 	for (const KeyValue<uint64_t, Tracked> &E : tracked) {
@@ -487,6 +487,14 @@ void PlanetNetClient::_gather_bodies() {
 			continue;
 		}
 		const EntityState &st = E.value.samples[E.value.samples.size() - 1].state;
+		if (bodied_types.has(int(st.type))) {
+			const BodyShape b = BodyShape::of(st.look);
+			if (b.is_there() && st.frame == 0 && st.position.distance_squared_to(predicted.position) < 100.0) {
+				const Vector3 facing = BodyShape::facing(st.rotation, walker.up_at(st.position));
+				walker.add_body(st.position + facing * b.middle, b.radius, 0, Vector3(), facing * b.half, b.height);
+			}
+			continue;
+		}
 		const double *r = solid_types.getptr(int(st.type));
 		if (r == nullptr || (st.pose & POSE_NOCLIP)) {
 			continue;
@@ -1425,6 +1433,7 @@ void PlanetNetClient::_handle(const LocalVector<uint8_t> &p_data) {
 			point.z = r.f64();
 			hit["point"] = point;
 			hit["reaction"] = int(r.u8());
+			hit["part"] = int(r.u8()); // of an animal, or a head: the worst a shot reached (ZonePart)
 			if (r.ok()) {
 				emit_signal(SNAME("hit"), hit);
 			}
@@ -1795,6 +1804,21 @@ Dictionary PlanetNetClient::get_entity_aim(int64_t p_id) const {
 	return PlanetNet::aim_info(_sample(uint64_t(p_id), e) ? e.aim : 0);
 }
 
+double PlanetNetClient::get_entity_since(int64_t p_id) const {
+	const Tracked *t = tracked.getptr(uint64_t(p_id));
+	if (t == nullptr || t->samples.is_empty()) {
+		return 0.0;
+	}
+	const LocalVector<Sample> &s = t->samples;
+	const double time = get_render_time();
+	uint32_t next = s.size() - 1;
+	while (next > 0 && double(s[next - 1].tick) >= time) {
+		--next;
+	}
+	const double due = double(s[next].tick) - interpolation_delay_ticks;
+	return (time - (next > 0 ? MAX(due, double(s[next - 1].tick)) : due)) / TICK_HZ;
+}
+
 int64_t PlanetNetClient::get_entity_look(int64_t p_id) const {
 	EntityState e;
 	return _sample(uint64_t(p_id), e) ? int64_t(e.look) : 0;
@@ -1834,8 +1858,11 @@ void PlanetNetClient::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("set_look", "look"), &PlanetNetClient::set_look);
 	ClassDB::bind_method(D_METHOD("set_solid_type", "type", "radius"), &PlanetNetClient::set_solid_type);
 	ClassDB::bind_method(D_METHOD("get_solid_types"), &PlanetNetClient::get_solid_types);
+	ClassDB::bind_method(D_METHOD("set_bodied_type", "type", "on"), &PlanetNetClient::set_bodied_type, DEFVAL(true));
+	ClassDB::bind_method(D_METHOD("is_bodied_type", "type"), &PlanetNetClient::is_bodied_type);
 	ClassDB::bind_method(D_METHOD("get_look"), &PlanetNetClient::get_look);
 	ClassDB::bind_method(D_METHOD("get_entity_look", "id"), &PlanetNetClient::get_entity_look);
+	ClassDB::bind_method(D_METHOD("get_entity_since", "id"), &PlanetNetClient::get_entity_since);
 	ClassDB::bind_method(D_METHOD("get_predicted_velocity"), &PlanetNetClient::get_predicted_velocity);
 	ClassDB::bind_method(D_METHOD("get_predicted_mode"), &PlanetNetClient::get_predicted_mode);
 	ClassDB::bind_method(D_METHOD("is_predicted_crouching"), &PlanetNetClient::is_predicted_crouching);

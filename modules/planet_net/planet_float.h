@@ -187,13 +187,17 @@ struct FloatBody {
 		Vector3 pts[5];
 		const int n = p_shape.points(pts);
 		double heights[5];
+		double solid[5]; // how high the ground is there, or the ice
+		double shallow = 1.0e6; // m of water over it, at the least
 		double mean = 0.0;
 		int wet_points = 0;
 		int aground = 0;
 		for (int i = 0; i < n; ++i) {
 			const Vector3 p = position + right * pts[i].x - ahead * pts[i].z;
-			const double bed = p_walker.field_radius(p.normalized()) + p_shape.draft;
+			solid[i] = p_walker.field_radius(p.normalized());
+			const double bed = solid[i] + p_shape.draft;
 			const Walker::Wet wet = p_walker.wet_at(p, p_rough, seconds);
+			shallow = MIN(shallow, wet.on ? wet.surface - bed : 0.0);
 			heights[i] = bed;
 			if (wet.on && wet.surface > bed) {
 				heights[i] = wet.surface;
@@ -219,6 +223,20 @@ struct FloatBody {
 		const double steep_x = xx > 0.0 ? CLAMP(sx / xx, -1.2, 1.2) : 0.0;
 		const double steep_z = zz > 0.0 ? CLAMP(sz / zz, -1.2, 1.2) : 0.0;
 		Vector3 lie = (up - right * steep_x + ahead * steep_z).normalized();
+		// It is stiff: what is solid anywhere under it lifts it whole. By the mean alone the edge of a floe, or a cake of ice between
+		// two of the points, stood up through its deck.
+		double lift = 0.0;
+		if (!p_shape.rolls && (shallow < 1.0 || (p_walker.field.is_valid() && p_walker.field->sea_ice(up) > 0.0))) {
+			for (int i = 0; i < n; ++i) {
+				lift = MAX(lift, solid[i] - (mean + steep_x * pts[i].x + steep_z * pts[i].z));
+			}
+			static constexpr double BETWEEN[8][2] = { { 0.0, -0.57 }, { 0.0, -0.28 }, { 0.0, 0.28 }, { 0.0, 0.57 }, { -0.85, -0.28 }, { 0.85, -0.28 }, { -0.85, 0.28 }, { 0.85, 0.28 } };
+			for (const double *at : BETWEEN) {
+				const double x = at[0] * p_shape.half_x;
+				const double z = at[1] * p_shape.half_z;
+				lift = MAX(lift, p_walker.field_radius((position + right * x - ahead * z).normalized()) - (mean + steep_x * x + steep_z * z));
+			}
+		}
 		if (p_shape.rolls && afloat < 0.5) {
 			// A log on a slope is tipped only along its length; the slope across it is what it rolls down.
 			const double e = 0.4;
@@ -232,7 +250,7 @@ struct FloatBody {
 		double vr = velocity.dot(up);
 		const double carried = Math::is_nan(level) || afloat < 0.5 ? 0.0 : CLAMP((mean - level) / p_dt, -8.0, 8.0);
 		level = mean;
-		const double low = mean - r;
+		const double low = mean + lift - r;
 		vr += CLAMP(24.0 * low + 8.0 * (carried - vr), -p_walker.gravity, 40.0) * p_dt;
 		if (low < -0.6) {
 			vr = velocity.dot(up) - p_walker.gravity * p_dt; // in the air: off a bank, off a crest
