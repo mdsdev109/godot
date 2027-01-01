@@ -319,32 +319,26 @@ Quaternion PlanetNetServer::_turned_at(const Entity &p_entity, double p_tick) co
 	return out;
 }
 
-PackedFloat64Array PlanetNetServer::_zones_at(uint64_t p_id, double p_tick) const {
-	if (!zone_source.is_valid()) {
-		return PackedFloat64Array();
+Zones PlanetNetServer::_zones_at(uint64_t p_id, double p_tick) const {
+	Zones zones;
+	if (zone_source.is_valid()) {
+		zones.take(zone_source.call(int64_t(p_id), p_tick));
 	}
-	const PackedFloat64Array zones = zone_source.call(int64_t(p_id), p_tick);
-	ERR_FAIL_COND_V(zones.size() % Walker::ZONE_SIZE != 0, PackedFloat64Array());
 	return zones;
 }
 
 Array PlanetNetServer::get_entity_zones_at(int64_t p_id, double p_tick) const {
 	Array out;
 	const Entity *e = entities.getptr(uint64_t(p_id));
-	if (e == nullptr) {
+	if (e == nullptr || !zone_source.is_valid()) {
 		return out;
 	}
-	const Vector3 feet = get_entity_position_at(p_id, p_tick);
-	const Basis turned(_turned_at(*e, p_tick));
-	const PackedFloat64Array zones = _zones_at(uint64_t(p_id), p_tick);
-	const double *z = zones.ptr();
-	for (int64_t i = 0; i < zones.size(); i += Walker::ZONE_SIZE) {
-		Array one;
-		one.push_back(feet + turned.xform(Vector3(z[i], z[i + 1], z[i + 2])));
-		one.push_back(feet + turned.xform(Vector3(z[i + 3], z[i + 4], z[i + 5])));
-		one.push_back(z[i + 6]);
-		one.push_back(int(z[i + 7]));
-		one.push_back(turned.xform(Vector3(z[i + 8], z[i + 9], z[i + 10])));
+	const Transform3D stands(Basis(_turned_at(*e, p_tick)), get_entity_position_at(p_id, p_tick));
+	const Array zones = zone_source.call(p_id, p_tick);
+	for (const Variant &v : zones) {
+		Array one = Array(v).duplicate();
+		ERR_FAIL_COND_V(one.size() != 3, Array());
+		one[1] = stands * Transform3D(one[1]);
 		out.push_back(one);
 	}
 	return out;
@@ -509,30 +503,28 @@ void PlanetNetServer::_resolve_swings() {
 			uint64_t on = 0;
 			Vector3 berth;
 			Vector3 then = _target_at(T.key, at, on, berth);
-			const PackedFloat64Array zones = shape.is_there() ? _zones_at(T.key, at) : PackedFloat64Array();
+			const Zones zones = shape.is_there() ? _zones_at(T.key, at) : Zones();
 			if (!zones.is_empty()) {
-				// Whichever of its zones it reaches, nearest first: each from the ground under it, those over its head left out.
+				// Whichever of its zones it reaches, nearest first: how far each is from a post where the blow comes from, as high as
+				// one goes, taken down to the ground under it; those over that are out of reach.
 				const Basis turned(_turned_at(t, at));
 				const Vector3 up = walker.up_at(then);
-				const double *z = zones.ptr();
+				const Vector3 foot = turned.xform_inv(centre - then);
+				const Vector3 rises = turned.xform_inv(up);
+				const Entity *stands = on != 0 ? entities.getptr(on) : nullptr;
 				double nearest = 1e300;
 				Vector3 there;
-				for (int64_t i = 0; i < zones.size(); i += Walker::ZONE_SIZE) {
-					const Vector3 a = then + turned.xform(Vector3(z[i], z[i + 1], z[i + 2]));
-					const Vector3 b = then + turned.xform(Vector3(z[i + 3], z[i + 4], z[i + 5]));
-					const double thick = z[i + 6];
-					const Vector3 middle = centre + up * walker.body_middle;
-					const Vector3 along = Walker::nearest_along((a + b) * 0.5, (b - a) * 0.5, middle);
-					const Vector3 p = Walker::nearest_along(along, turned.xform(Vector3(z[i + 8], z[i + 9], z[i + 10])), middle); // (of a box)
-					const double high = (p - centre).dot(up);
-					if (high - thick > SWING_UP) {
+				for (uint32_t i = 0; i < zones.size(); ++i) {
+					Vector3 on_post;
+					Vector3 on_zone;
+					const double off = zones.nearest(i, foot - rises * m.height, foot + rises * SWING_UP, on_post, on_zone);
+					if (off >= nearest || (on_zone - foot).dot(rises) > SWING_UP + 0.001) {
 						continue;
 					}
-					const Vector3 under = p - up * (p - then).dot(up);
-					const double off = (under - centre).length() - thick;
-					if (off < nearest && walker.swing_reaches_aboard(swing, on, berth, under, thick)) {
+					const Vector3 beside = turned.xform(on_zone - rises * on_zone.dot(rises));
+					if (walker.swing_reaches_aboard(swing, on, stands != nullptr ? berth + Basis(stands->state.rotation).xform_inv(beside) : berth, then + beside, 0.0)) {
 						nearest = off;
-						there = under;
+						there = then + beside;
 					}
 				}
 				if (nearest == 1e300) {
@@ -836,7 +828,7 @@ bool PlanetNetServer::_shot_meets(const Walker::Line &p_line, const Bend &p_bend
 		const BodyShape shape = _body_of(t.state);
 		const Vector3 forward = shape.is_there() ? BodyShape::facing(t.state.rotation, up) : Vector3();
 		// Its zones, asked for once it comes near.
-		PackedFloat64Array zones;
+		Zones zones;
 		bool asked = false;
 		Basis turned;
 		LocalVector<ShotSection> sections;
@@ -860,7 +852,7 @@ bool PlanetNetServer::_shot_meets(const Walker::Line &p_line, const Bend &p_bend
 			if (!zones.is_empty()) {
 				// All it goes through, on past the end of the path if that ends in it (a bullet's stretch of this tick).
 				const double length = pa.distance_to(pb);
-				Walker::shot_through(pa, pb, run, c == int(points) - 2, feet, turned, zones.ptr(), int(zones.size()) / Walker::ZONE_SIZE, sections);
+				zones.through(turned.xform_inv(pa - feet), turned.xform_inv(pb - feet), run, c == int(points) - 2, sections);
 				if (int(solid) == c) {
 					until = run + (solid - c) * length;
 				}
@@ -964,9 +956,11 @@ void PlanetNetServer::set_body_part(int p_part, double p_soaks, double p_worth) 
 	body_parts[p_part].worth = MAX(p_worth, 0.0);
 }
 
-Dictionary PlanetNetServer::shot_through(const PackedFloat64Array &p_zones, const Vector3 &p_from, const Vector3 &p_to, double p_pierce) const {
+Dictionary PlanetNetServer::shot_through(const Array &p_zones, const Vector3 &p_from, const Vector3 &p_to, double p_pierce) const {
 	ShotMeet meet;
-	Walker::shot_through(p_from, p_to, 0.0, true, Vector3(), Basis(), p_zones.ptr(), int(p_zones.size()) / Walker::ZONE_SIZE, meet.sections);
+	Zones zones;
+	zones.take(p_zones);
+	zones.through(p_from, p_to, 0.0, true, meet.sections);
 	meet.stopped = Walker::shot_pierce(meet.sections, p_pierce, body_parts);
 	Dictionary out;
 	_tell_sections(meet, out);

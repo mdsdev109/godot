@@ -352,8 +352,8 @@ private:
 	// How far into the body it met a shot goes, and the worst part it reaches there.
 	void _pierce(const PlanetNet::WalkerState &p_attack, ShotMeet &r_meet) const;
 	static void _tell_sections(const ShotMeet &p_meet, Dictionary &r_into);
-	// What the game says of a bodied entity's zones at a tick; empty: it does not know.
-	PackedFloat64Array _zones_at(uint64_t p_id, double p_tick) const;
+	// What the game says of a bodied entity's zones at a tick, in its frame; empty: it does not know.
+	PlanetNet::Zones _zones_at(uint64_t p_id, double p_tick) const;
 	bool _shot_obstacle(PlanetNet::Walker::Line &r_line, int64_t &r_id, Vector3 &r_point);
 	// Along a shot's line as its shooter sees it (`p_bend`, aboard `p_aboard`), each thing where it is drawn to them. `p_times`: when
 	// a bullet in flight is at each point, s from this tick (before it: less than 0), what is aboard a ship going on with it
@@ -840,18 +840,19 @@ public:
 		}
 	}
 	bool is_bodied_type(int p_type) const { return bodied_types.has(p_type); }
-	// The zones a shot meets and a blow reaches of an animal: `p_source`(id, tick) -> PackedFloat64Array, capsules and boxes round its bones
-	// as its shooter saw them at that tick, 11 numbers each -- one end, the other, how thick, which part (ZonePart), how wide a box is (Walker::ZONE_SIZE) --, in its own
-	// frame: right, up, back from its feet. They may lie in one another: a shot goes on through as many as its gun can (Gun::pierce). Asked only when one passes close by; turned here as it was then. Without one, or given nothing: its BodyShape.
+	// The zones a shot meets and a blow reaches of an animal: `p_source`(id, tick) -> Array of [Shape3D, Transform3D, part (ZonePart)], convex
+	// shapes of any kind on its bones as its shooter saw them at that tick, in its own frame: right, up, back from its feet. The shapes are the same
+	// ones every time, only placed anew. They may lie in one another: a shot goes on through as many as its gun can (Gun::pierce). Asked only when
+	// one passes close by; turned here as it was then. Without one, or given nothing: its BodyShape.
 	void set_zone_source(const Callable &p_source) { zone_source = p_source; }
 	Callable get_zone_source() const { return zone_source; }
-	// Those zones where a shot fired by one who sees tick `p_tick` meets them, in the world: [Vector3, Vector3, radius, part, Vector3 (a box's width)] each.
+	// Those zones where a shot fired by one who sees tick `p_tick` meets them, in the world: [Shape3D, Transform3D, part] each.
 	Array get_entity_zones_at(int64_t p_id, double p_tick) const;
 	// What a part of a body is to a shot (BodyPart): how hard it is to go through, flesh 1, and what a wound there is worth.
 	void set_body_part(int p_part, double p_soaks, double p_worth);
 	// A shot from `p_from` through `p_to` into zones as above, that can go through `p_pierce` metres: {through: [{zone, part,
 	// from, to}] in order, metres from where it goes in; stopped: how deep it ended, -1 if it came out}.
-	Dictionary shot_through(const PackedFloat64Array &p_zones, const Vector3 &p_from, const Vector3 &p_to, double p_pierce) const;
+	Dictionary shot_through(const Array &p_zones, const Vector3 &p_from, const Vector3 &p_to, double p_pierce) const;
 	// Which way it was turned at that tick, as it was told.
 	Quaternion get_entity_rotation_at(int64_t p_id, double p_tick) const;
 	// How fast a player's game turns an animal toward the way it is told, 1/s: smoothly, so that it is seen turned later. 0: at once.
