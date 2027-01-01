@@ -1198,6 +1198,19 @@ struct Walker {
 		return out;
 	}
 
+	// Whether there is a sea at all.
+	bool has_sea() const { return water.on && use_terrain && field.is_valid() && field->has_water() && sea_waves().ready; }
+
+	// How far the sea's top is from the planet's middle over a place `p_deep` m deep at rest, and how fast it goes up there.
+	double sea_top(const Vector3 &p_dir, double p_deep, double p_rough, double p_seconds, double &r_rise) const {
+		double high[SeaWaves::MOVING];
+		water.heights(p_rough, p_deep, high);
+		_stilled(p_dir, high);
+		const double sea = field->get_sea_level_radius();
+		r_rise = water.rise(p_dir * sea, high, p_seconds);
+		return sea + water.height_at(p_dir * sea, high, p_seconds);
+	}
+
 	// How the sea carries what is in it at a place, `p_over` m under its top, m/s along the ground: with the waves, so
 	// that a swimmer let be goes about with the water it is drawn in and slowly on with it. Never faster than
 	// flow_most, well under what anyone swims: it can always be swum against.

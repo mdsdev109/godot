@@ -2293,6 +2293,7 @@ Dictionary PlanetNetServer::get_vessel(int64_t p_id) const {
 	d["whirl"] = e->whirl;
 	d["throttle"] = e->throttle;
 	d["locked"] = e->locked != 0;
+	d["afloat"] = Math::is_nan(e->level) ? 0.0 : e->level; // a ship: how far the sea has it
 	d["knock"] = e->knock;
 	return d;
 }
@@ -2490,6 +2491,12 @@ void PlanetNetServer::_step_floats(double p_dt) {
 			// On its way with nobody by, it still comes to a stop as it would.
 			if (!near && !held && e.throttle == 0.0 && !e.locked && e.state.velocity.length_squared() < 1e-4 && e.whirl.length_squared() < 1e-6 && e.shove == Vector3()) {
 				e.state.velocity = Vector3();
+				continue;
+			}
+			// Afloat, with nobody to see it rock: it lies as it is until somebody is.
+			if (!near && !held && e.empty > 0 && e.throttle == 0.0 && !e.locked && e.level > 0.5 && !shape->columns.is_empty()) {
+				e.state.velocity = Vector3();
+				e.whirl = Vector3();
 				continue;
 			}
 		} else {
