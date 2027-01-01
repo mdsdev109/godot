@@ -94,6 +94,8 @@ struct FloatShape {
 	double sea_drag = 0.02; // what the water takes off its way, by the square of it, a metre
 	// Worked out from those (_trim).
 	double displaced = 0.0; // m^3, at rest
+	double whole = 0.0; // m^3, all of it under
+	double steady = 0.0; // m, its weight under what bears it up, at rest
 	double afloat_area = 0.0; // m^2, of all its columns
 	double weighs = 0.0; // m/s^2, what it is borne up against
 	Vector3 weight; // where that is: under the middle of what bears it up, so that it lies upright at rest
@@ -106,12 +108,15 @@ struct FloatShape {
 		double cut = 0.0;
 		Vector3 middle;
 		displaced = 0.0;
+		whole = 0.0;
+		steady = p_steady;
 		afloat_area = 0.0;
 		for (const Column &c : columns) {
 			const double under = CLAMP(-afloat - c.low, 0.0, c.high - c.low);
 			displaced += c.area * under;
 			middle += Vector3(c.x, c.low + under * 0.5, c.z) * (c.area * under);
 			afloat_area += c.area;
+			whole += c.area * (c.high - c.low);
 			cut += under > 0.0 ? c.area : 0.0;
 		}
 		if (displaced <= 0.0) {

@@ -257,6 +257,7 @@ struct ShipBody {
 	static constexpr double SEA_LETS = 1.6; // and lets go of one steered up or down
 	static constexpr double SEA_MOST = 2.4; // times its weight, what it is borne up with at the most: held under and let go, it does not leap
 	static constexpr double SEA_FALLS = 12.0; // m/s^2 it falls with at the least, out of the water: it keeps to the back of a wave
+	static constexpr double SEA_STILL = 6.0; // m over it, of sea that leaves half of the waves' going up and down
 	static constexpr double SEA_STEEP = 0.3; // how far up or down its nose is, for its throttle to be that
 	static constexpr double DEEP = 45.0; // m: no deeper bed is felt by the waves
 
@@ -300,6 +301,9 @@ struct ShipBody {
 				over = true;
 				double rise;
 				const double top = p_walker.sea_top(dir, depth, rough, seconds, rise);
+				// The deeper, the less the waves are felt.
+				const double far = MAX(top - at.length() - (c.high - c.low), 0.0) / SEA_STILL;
+				rise /= 1.0 + far * far;
 				const double tall = (c.high - c.low) * upright + std::sqrt(c.area) * aside;
 				const double under = CLAMP(0.5 + (top - at.length()) / tall, 0.0, 1.0);
 				if (under <= 0.0) {
@@ -342,13 +346,17 @@ struct ShipBody {
 		if (has <= 0.0) {
 			return;
 		}
+		// Wholly under, it comes up as it would lie: its bulk over its decks is not where its weight is trimmed for, and a high
+		// stern would hang it by that.
+		const double sunk = CLAMP((bears * p_shape.displaced / p_shape.whole - 0.7) / 0.3, 0.0, 1.0);
+		tips = tips.lerp(b.get_column(1).cross(up) * (p_shape.steady * bears), sunk);
 		const double most = bears > SEA_MOST ? SEA_MOST / bears : 1.0;
 		double lift = (bears < 1.0 ? MAX(p_shape.weighs, SEA_FALLS) : p_shape.weighs) * (bears * most - 1.0);
 		const Vector3 turn = b.xform_inv(tips) * (p_shape.weighs * most);
 		Vector3 rocked(turn.x / p_shape.heft.x, 0.0, turn.z / p_shape.heft.z);
 		if (wet > 0.0) {
 			const double of = MIN(wet / p_shape.afloat_area, 1.0);
-			lift += 2.0 * p_shape.eases * p_shape.swing.y * (rises / wet) * of;
+			lift += (2.0 - sunk) * p_shape.eases * p_shape.swing.y * (rises / wet) * of;
 			rocked.x += 2.0 * p_shape.eases * p_shape.swing.x * (rocks.x / MAX(along, 0.1)) * of;
 			rocked.z += 2.0 * p_shape.eases * p_shape.swing.z * (rocks.z / MAX(across, 0.1)) * of;
 		}
