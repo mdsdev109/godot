@@ -41,6 +41,7 @@
 #include "core/object/object.h"
 #include "core/templates/local_vector.h"
 #include "core/variant/array.h"
+#include "scene/resources/3d/convex_polygon_shape_3d.h"
 #include "scene/resources/3d/shape_3d.h"
 
 #include <Jolt/Jolt.h>
@@ -94,4 +95,8 @@ public:
 	// The point of the line `p_from`-`p_to` and the point of the shape at `p_at` that are nearest each other; one point twice where
 	// they meet.
 	static PackedVector3Array nearest(const Ref<Shape3D> &p_shape, const Transform3D &p_at, const Vector3 &p_from, const Vector3 &p_to);
+	// The convex shape round points, however many, with only its corners in it and already Jolt's: otherwise Jolt goes through all of them
+	// as the first shot meets it, some milliseconds on the server. For the worker that makes the body. (Mesh.create_convex_shape finds the
+	// same corners, but only of a mesh, which it reads back from the graphics card.)
+	static Ref<ConvexPolygonShape3D> convex(const PackedVector3Array &p_points);
 };

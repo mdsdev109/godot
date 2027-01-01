@@ -30,6 +30,7 @@
 
 #include "planet_zones.h"
 
+#include "core/math/convex_hull.h"
 #include "core/math/geometry_3d.h"
 #include "core/object/class_db.h"
 #include "modules/jolt_physics/jolt_physics_server_3d.h"
@@ -246,7 +247,22 @@ PackedVector3Array PlanetZones::nearest(const Ref<Shape3D> &p_shape, const Trans
 	return out;
 }
 
+Ref<ConvexPolygonShape3D> PlanetZones::convex(const PackedVector3Array &p_points) {
+	Geometry3D::MeshData hull;
+	ERR_FAIL_COND_V(p_points.size() < 4 || ConvexHullComputer::convex_hull(p_points, hull) != OK, Ref<ConvexPolygonShape3D>());
+	Ref<ConvexPolygonShape3D> shape;
+	shape.instantiate();
+	shape->set_points(Vector<Vector3>(hull.vertices));
+	JoltPhysicsServer3D *server = JoltPhysicsServer3D::get_singleton();
+	JoltShape3D *its = server != nullptr ? server->get_shape(shape->get_rid()) : nullptr;
+	if (its != nullptr) {
+		its->try_build();
+	}
+	return shape;
+}
+
 void PlanetZones::_bind_methods() {
 	ClassDB::bind_static_method("PlanetZones", D_METHOD("cast", "zones", "from", "to"), &PlanetZones::cast);
 	ClassDB::bind_static_method("PlanetZones", D_METHOD("nearest", "shape", "at", "from", "to"), &PlanetZones::nearest);
+	ClassDB::bind_static_method("PlanetZones", D_METHOD("convex", "points"), &PlanetZones::convex);
 }
