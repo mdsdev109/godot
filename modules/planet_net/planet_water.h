@@ -166,6 +166,11 @@ struct PlanetWater {
 		return v - up * v.dot(up);
 	}
 
+	// How fast the water there goes up, m/s.
+	double rise(const Vector3 &p_rest, const double p_high[SeaWaves::MOVING], double p_seconds) const {
+		return _summed<true>(p_rest, p_high, p_seconds).dot(p_rest.normalized());
+	}
+
 private:
 	template <bool FLOW>
 	Vector3 _summed(const Vector3 &p_rest, const double p_high[SeaWaves::MOVING], double p_seconds) const {

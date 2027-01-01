@@ -779,6 +779,7 @@ Dictionary PlanetNetClient::get_vessel(int64_t p_id) const {
 	d["whirl"] = v.whirl;
 	d["throttle"] = v.throttle;
 	d["locked"] = v.locked != 0;
+	d["afloat"] = Math::is_nan(v.level) ? 0.0 : v.level; // a ship: how far the sea has it
 	d["kept_turn"] = v.kept_twist;
 	d["knock"] = v.knock;
 	d["up"] = Basis(v.rotation).get_column(1);
@@ -925,6 +926,29 @@ double PlanetNetClient::_float_shift(const FloatShape &p_shape, const EntityStat
 	return sum / double(n);
 }
 
+// A ship's: as far as the sea has it.
+double PlanetNetClient::_ship_shift(uint64_t p_id, const FloatShape &p_shape, const EntityState &p_state, double p_seconds) const {
+	const VesselTrack *t = vessels.getptr(p_id);
+	Vessel v;
+	if (p_shape.columns.is_empty() || t == nullptr || walker.field.is_null() || !_vessel_between(*t, _display_moment(), v) || !(v.level > 0.0)) {
+		return 0.0;
+	}
+	const Basis b(p_state.rotation);
+	double sum = 0.0;
+	double of = 0.0;
+	for (const FloatShape::Column &c : p_shape.columns) {
+		const Vector3 dir = (p_state.position + b.xform(Vector3(c.x, 0.0, c.z))).normalized();
+		const double deep = walker.field->get_sea_level_radius() - walker.bed_radius(dir);
+		if (deep > 0.0) {
+			double rise;
+			const double rough = double(v.sea) / 1000.0;
+			sum += (walker.sea_top(dir, deep, rough, sea_drawn, rise) - walker.sea_top(dir, deep, rough, p_seconds, rise)) * c.area;
+		}
+		of += c.area;
+	}
+	return CLAMP(sum / of, -3.0, 3.0) * v.level;
+}
+
 // The deck a body drawn aboard one stands on: the nearest there is (POSE_ABOARD does not say which).
 bool PlanetNetClient::_deck_under(const EntityState &p_who, EntityState &r_deck) const {
 	if (p_who.frame != 0) {
@@ -969,7 +993,7 @@ double PlanetNetClient::_shift_of(uint64_t p_id, const EntityState &p_state) con
 	const double then = walker.water.seconds_at(moment);
 	const FloatShape *shape = float_types.getptr(int(p_state.type));
 	if (shape != nullptr) {
-		shift = shape->ship ? 0.0 : _float_shift(*shape, p_state, then);
+		shift = shape->ship ? _ship_shift(p_id, *shape, p_state, then) : _float_shift(*shape, p_state, then);
 	} else if (p_state.pose & POSE_ABOARD) {
 		EntityState deck;
 		if (_deck_under(p_state, deck)) {
@@ -1006,10 +1030,6 @@ bool PlanetNetClient::_drawn_deck(uint64_t p_id, Transform3D &r_xf) const {
 	const FloatShape *shape = float_types.getptr(int(s.type));
 	if (shape == nullptr) {
 		return false;
-	}
-	if (shape->ship) {
-		r_xf = shape->deck_xf(s.position, s.rotation);
-		return true;
 	}
 	r_xf = shape->deck_xf(s.position + walker.up_at(s.position) * _shift_of(p_id, s), s.rotation);
 	return true;

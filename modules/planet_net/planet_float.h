@@ -78,6 +78,69 @@ struct FloatShape {
 	double pitch = 0.32; // rad/s, its nose up and down
 	double roll = 0.5; // rad/s, about its length
 
+	// What of a ship holds water off, for the sea to bear it up by: upright columns of it, in its axes. None given, it does
+	// not float, and the sea is nothing to it (planet-demo docs/SHIPS.md, "On the water").
+	struct Column {
+		double x = 0.0;
+		double z = 0.0;
+		double low = 0.0; // m, its foot and its head
+		double high = 0.0;
+		double area = 0.0; // m^2
+	};
+	LocalVector<Column> columns;
+	double afloat = 0.0; // m over the sea its origin is, at rest in it
+	double eases = 0.35; // how soon it stops rocking: of what would just not swing at all
+	double follows = 0.5; // how much of the water's own rocking it is taken along by, rather than held back against
+	double sea_drag = 0.02; // what the water takes off its way, by the square of it, a metre
+	// Worked out from those (_trim).
+	double displaced = 0.0; // m^3, at rest
+	double whole = 0.0; // m^3, all of it under
+	double steady = 0.0; // m, its weight under what bears it up, at rest
+	double afloat_area = 0.0; // m^2, of all its columns
+	double weighs = 0.0; // m/s^2, what it is borne up against
+	Vector3 weight; // where that is: under the middle of what bears it up, so that it lies upright at rest
+	Vector3 swing; // rad/s, how it rocks by itself: its nose up and down, up and down, about its length
+	Vector3 heft; // m^2, how hard it is to rock so, for its weight
+
+	// At rest upright, its origin `afloat` over the sea; its weight `p_steady` m under the middle of what
+	// bears it up, as a keel's is: from any way it lies it comes upright again in the water. `p_periods` s, its own, as `swing`.
+	void _trim(double p_steady, const Vector3 &p_periods) {
+		double cut = 0.0;
+		Vector3 middle;
+		displaced = 0.0;
+		whole = 0.0;
+		steady = p_steady;
+		afloat_area = 0.0;
+		for (const Column &c : columns) {
+			const double under = CLAMP(-afloat - c.low, 0.0, c.high - c.low);
+			displaced += c.area * under;
+			middle += Vector3(c.x, c.low + under * 0.5, c.z) * (c.area * under);
+			afloat_area += c.area;
+			whole += c.area * (c.high - c.low);
+			cut += under > 0.0 ? c.area : 0.0;
+		}
+		if (displaced <= 0.0) {
+			columns.clear();
+			return;
+		}
+		middle /= displaced;
+		double across = 0.0;
+		double along = 0.0;
+		for (const Column &c : columns) {
+			if (c.low < -afloat) {
+				across += c.area * (c.x - middle.x) * (c.x - middle.x);
+				along += c.area * (c.z - middle.z) * (c.z - middle.z);
+			}
+		}
+		weight = middle - Vector3(0, p_steady, 0);
+		for (int i = 0; i < 3; ++i) {
+			swing[i] = 2.0 * Math::PI / MAX(double(p_periods[i]), 0.5);
+		}
+		weighs = swing.y * swing.y * displaced / cut;
+		heft.x = MAX(weighs * (middle.y - weight.y + along / displaced) / (swing.x * swing.x), 0.1);
+		heft.z = MAX(weighs * (middle.y - weight.y + across / displaced) / (swing.z * swing.z), 0.1);
+	}
+
 	bool take(const Dictionary &p_shape) {
 		half_x = p_shape.get("half_x", half_x);
 		half_z = p_shape.get("half_z", half_z);
@@ -124,6 +187,20 @@ struct FloatShape {
 				balls.push_back(ball);
 				reach = MAX(reach, Vector3(h.x, h.y, h.z).length() + h.w);
 			}
+			// {columns: PackedFloat64Array, five numbers each: x, z, foot, head, area; afloat; steady; periods; eases; follows; sea_drag}
+			columns.clear();
+			const PackedFloat64Array stands = p_shape.get("columns", PackedFloat64Array());
+			for (int i = 0; i + 4 < stands.size(); i += 5) {
+				const Column c{ stands[i], stands[i + 1], stands[i + 2], stands[i + 3], stands[i + 4] };
+				if (c.high > c.low && c.area > 0.0) {
+					columns.push_back(c);
+				}
+			}
+			afloat = p_shape.get("afloat", 0.0);
+			eases = p_shape.get("eases", eases);
+			follows = p_shape.get("follows", follows);
+			sea_drag = p_shape.get("sea_drag", sea_drag);
+			_trim(p_shape.get("steady", 1.0), p_shape.get("periods", Vector3(4.0, 3.0, 4.0)));
 			return space.is_valid() && !hull.is_empty() && half_x > 0.0 && half_z > 0.0;
 		}
 		return half_x > 0.0 && half_z > 0.0;

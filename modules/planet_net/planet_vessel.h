@@ -47,7 +47,7 @@ struct Vessel {
 	Vector3 velocity;
 	double spin = 0.0; // rad/s about up: what floats
 	Vector3 whirl; // rad/s about its own axes: a ship
-	double level = NAN; // FloatBody's
+	double level = NAN; // FloatBody's. A ship: how far the sea has it, 0 to 1 (ShipBody::sea)
 	uint8_t still = 0; // what floats: FloatBody's. A ship: 1 while it lies on something
 	uint16_t sea = 0; // how rough the sea is round it, per mille
 	uint64_t helmsman = 0; // who steers: 0 nobody, or somebody on another server
@@ -257,12 +257,126 @@ struct ShipBody {
 		r_v.kept_twist = Vector3();
 	}
 
+	static constexpr double SEA_TAKES = 0.8; // a second, of all of it: how soon the sea has a ship let be in it
+	static constexpr double SEA_LETS = 1.6; // and lets go of one steered up or down
+	static constexpr double SEA_MOST = 2.4; // times its weight, what it is borne up with at the most: held under and let go, it does not leap
+	static constexpr double SEA_FALLS = 12.0; // m/s^2 it falls with at the least, out of the water: it keeps to the back of a wave
+	static constexpr double SEA_STILL = 6.0; // m over it, of sea that leaves half of the waves' going up and down
+	static constexpr double SEA_STEEP = 0.3; // how far up or down its nose is, for its throttle to be that
+	static constexpr double DEEP = 45.0; // m: no deeper bed is felt by the waves
+
+	// The sea under its hull, a tick (planet-demo docs/SHIPS.md, "On the water"). It is a force and nothing else: of the water its
+	// columns are in, up, and its weight down. `level` is how far the sea has it: all of it while nobody steers it up or down, none
+	// once somebody does, or once there is no sea under it; what the flight computer holds (fly) is the rest. So there is no moment it is set
+	// down or lifts off. Let be, and left in the air by a wave going from under it, it falls back in; taken off the water by whoever
+	// steers it, nothing at all is done to it.
+	static void sea(Vessel &r_v, const FloatShape &p_shape, const Walker &p_walker, const Vector3 &p_stick, double p_dt) {
+		if (p_shape.columns.is_empty() || !p_walker.has_sea()) {
+			return;
+		}
+		double has = Math::is_nan(r_v.level) ? 0.0 : r_v.level;
+		const double rest = p_walker.field->get_sea_level_radius();
+		const Vector3 up = p_walker.up_at(r_v.position);
+		const Basis b(r_v.rotation);
+		double bears = 0.0; // of its weight
+		Vector3 tips; // m, the lever of it
+		double rises = 0.0; // m/s, the water past it
+		Vector3 rocks; // and round it
+		double wet = 0.0; // m^2 of its columns
+		bool over = false; // there is sea under it
+		double across = 0.0;
+		double along = 0.0;
+		if (r_v.position.length() < rest + Walker::SEA_REACH + p_shape.reach) {
+			const double rough = double(r_v.sea) / 1000.0;
+			const double seconds = p_walker.water.now();
+			const Vector3 whirl = b.xform(r_v.whirl);
+			const Vector3 weight = b.xform(p_shape.weight);
+			const double deep = rest - p_walker.bed_radius(up);
+			const double upright = MIN(Math::abs(b.get_column(1).dot(up)), 1.0);
+			const double aside = std::sqrt(1.0 - upright * upright);
+			for (const FloatShape::Column &c : p_shape.columns) {
+				const Vector3 arm = b.xform(Vector3(c.x, (c.low + c.high) * 0.5, c.z));
+				const Vector3 at = r_v.position + arm;
+				const Vector3 dir = at.normalized();
+				const double depth = deep > DEEP ? deep : rest - p_walker.bed_radius(dir);
+				if (depth <= 0.0) {
+					continue;
+				}
+				over = true;
+				double rise;
+				const double top = p_walker.sea_top(dir, depth, rough, seconds, rise);
+				// The deeper, the less the waves are felt.
+				const double far = MAX(top - at.length() - (c.high - c.low), 0.0) / SEA_STILL;
+				rise /= 1.0 + far * far;
+				const double tall = (c.high - c.low) * upright + std::sqrt(c.area) * aside;
+				const double under = CLAMP(0.5 + (top - at.length()) / tall, 0.0, 1.0);
+				if (under <= 0.0) {
+					continue;
+				}
+				const double share = c.area * (c.high - c.low) * under / p_shape.displaced;
+				bears += share;
+				tips += (arm - weight).cross(up) * share;
+				// The water past it there, for what of it is in it: a deck of no height is not slammed as a hull is.
+				const double in = c.area * MIN(under * 4.0, 1.0) * MIN((c.high - c.low) * 0.5, 1.0);
+				const double past = rise * p_shape.follows - whirl.cross(arm).dot(up);
+				const double x = c.x - p_shape.weight.x;
+				const double z = c.z - p_shape.weight.z;
+				rises += (rise - (r_v.velocity + whirl.cross(arm)).dot(up)) * in;
+				rocks.x -= past * z * in;
+				rocks.z += past * x * in;
+				across += x * x * in;
+				along += z * z * in;
+				wet += in;
+			}
+		}
+		// Whose it is. Locked, it goes on as it was steered: on the water, or through the tops of the waves.
+		if (r_v.locked == 0) {
+			const double nose = -b.get_column(2).dot(up);
+			const bool steered = Math::abs(p_stick.z) > 0.01 || (r_v.throttle > 0.05 && Math::abs(nose) > SEA_STEEP);
+			if (steered) {
+				has = MAX(has - SEA_LETS * p_dt, 0.0);
+			} else if (bears > 0.0) {
+				has = MIN(has + SEA_TAKES * MIN(bears * 3.0, 1.0) * p_dt, 1.0);
+			} else if (!over) {
+				has = MAX(has - SEA_TAKES * p_dt, 0.0);
+			}
+		}
+		r_v.level = has;
+		if (bears > 0.0) {
+			// Its way through the water, whoever's it is.
+			const double speed = r_v.velocity.length();
+			r_v.velocity -= r_v.velocity * MIN((0.05 + p_shape.sea_drag * speed) * MIN(bears, 1.0) * p_dt, MIN(1.0, 25.0 * p_dt / MAX(speed, 1e-6)));
+		}
+		if (has <= 0.0) {
+			return;
+		}
+		// Wholly under, it comes up as it would lie: its bulk over its decks is not where its weight is trimmed for, and a high
+		// stern would hang it by that.
+		const double sunk = CLAMP((bears * p_shape.displaced / p_shape.whole - 0.7) / 0.3, 0.0, 1.0);
+		tips = tips.lerp(b.get_column(1).cross(up) * (p_shape.steady * bears), sunk);
+		const double most = bears > SEA_MOST ? SEA_MOST / bears : 1.0;
+		double lift = (bears < 1.0 ? MAX(p_shape.weighs, SEA_FALLS) : p_shape.weighs) * (bears * most - 1.0);
+		const Vector3 turn = b.xform_inv(tips) * (p_shape.weighs * most);
+		Vector3 rocked(turn.x / p_shape.heft.x, 0.0, turn.z / p_shape.heft.z);
+		if (wet > 0.0) {
+			const double of = MIN(wet / p_shape.afloat_area, 1.0);
+			lift += (2.0 - sunk) * p_shape.eases * p_shape.swing.y * (rises / wet) * of;
+			rocked.x += 2.0 * p_shape.eases * p_shape.swing.x * (rocks.x / MAX(along, 0.1)) * of;
+			rocked.z += 2.0 * p_shape.eases * p_shape.swing.z * (rocks.z / MAX(across, 0.1)) * of;
+		}
+		r_v.velocity += up * (lift * has * p_dt);
+		r_v.whirl = (r_v.whirl + rocked * (has * p_dt)).limit_length(WHIRL_MOST);
+	}
+
 	// A tick of flight, on all six axes: pushed along any of its own three, turned about any of them. Ahead it goes as its
 	// throttle is set; with that shut, astern as long as it is steered so. Any other way what it is not steered it loses,
 	// turning and going both, and nothing levels it: which way is up is whoever steers' business.
 	static void fly(Vessel &r_v, const FloatShape &p_shape, const Walker &p_walker, const Vector3 &p_stick, const Vector3 &p_twist, double p_dt) {
 		const Basis b(r_v.rotation);
-		Vector3 way = b.xform_inv(r_v.velocity);
+		// On the water (sea): up and down it goes as that has it, and so it rocks. Along it, it is held as ever: let be, it is moored.
+		const double has = p_shape.columns.is_empty() || Math::is_nan(r_v.level) ? 0.0 : r_v.level;
+		const Vector3 borne = has > 0.0 ? p_walker.up_at(r_v.position) * (r_v.velocity.dot(p_walker.up_at(r_v.position)) * has) : Vector3();
+		Vector3 way = b.xform_inv(r_v.velocity - borne);
 		way.x = _going(way.x, p_stick.x * p_shape.strafe, p_shape.lift, p_shape.grip, p_dt);
 		way.y = _going(way.y, p_stick.z * p_shape.climb, p_shape.lift, p_shape.grip, p_dt);
 		const double ahead = r_v.throttle > 0.0 ? r_v.throttle * p_shape.speed : MIN(double(p_stick.y), 0.0) * p_shape.back;
@@ -272,9 +386,10 @@ struct ShipBody {
 			if (r_v.still != 0 && p_twist[i] == 0.0) {
 				continue; // held as it lies it would never be tipped flat by the ground it is set down on
 			}
-			r_v.whirl[i] = _going(r_v.whirl[i], p_twist[i] * rates[i], rates[i] * TURN_EASE, rates[i] * TURN_STOP, p_dt);
+			const double let = i != 1 && p_twist[i] == 0.0 ? 1.0 - has : 1.0;
+			r_v.whirl[i] = _going(r_v.whirl[i], p_twist[i] * rates[i], rates[i] * TURN_EASE, rates[i] * TURN_STOP * let, p_dt);
 		}
-		r_v.velocity = b.xform(way);
+		r_v.velocity = b.xform(way) + borne;
 		const Vector3 from = r_v.position;
 		r_v.position += r_v.velocity * p_dt;
 		const double rate = r_v.whirl.length();
@@ -474,6 +589,7 @@ inline void step_vessels(LocalVector<Vessel> &r_vessels, const HashMap<int, Floa
 		if (shape->ship) {
 			Vector3 twist;
 			ShipBody::controls(v, v.held(p_tick), stick, twist, p_dt);
+			ShipBody::sea(v, *shape, p_walker, stick, p_dt);
 			ShipBody::fly(v, *shape, p_walker, stick, twist, p_dt);
 			ShipBody::meet_world(v, *shape, p_walker, p_dt);
 			continue;

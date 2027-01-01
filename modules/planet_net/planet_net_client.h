@@ -195,6 +195,7 @@ private:
 	double sea_drawn = -1.0;
 	void _gather_decks(uint32_t p_tick);
 	double _sea_gone(const Vector3 &p_point, double p_seconds) const;
+	double _ship_shift(uint64_t p_id, const PlanetNet::FloatShape &p_shape, const PlanetNet::EntityState &p_state, double p_seconds) const;
 	double _shift_of(uint64_t p_id, const PlanetNet::EntityState &p_state) const;
 	double _float_shift(const PlanetNet::FloatShape &p_shape, const PlanetNet::EntityState &p_state, double p_seconds) const;
 	// The vessels near the player (planet-demo docs/SHIPS.md), predicted beside it: the server's exact state of each from
