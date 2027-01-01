@@ -231,7 +231,11 @@ struct ShipBody {
 			r_v.kept = r_v.locked ? r_stick : Vector3();
 			r_v.kept_twist = r_v.locked ? r_twist : Vector3();
 		}
-		r_v.key_was = (keys & HELM_LOCK) ? 1 : 0;
+		if (p_held) {
+			// Let go of only as far as somebody at the helm is known to have. A server held up leaves out ticks, in which nobody
+			// steers, and goes on with the last it heard: L still down is then the same press, not another.
+			r_v.key_was = (keys & HELM_LOCK) ? 1 : 0;
+		}
 		r_v.left = p_held || r_v.locked ? 0 : MIN(int(r_v.left) + 1, int(LEFT_MOST));
 		if (r_v.locked) {
 			r_stick = r_v.kept;
