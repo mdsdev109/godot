@@ -43,11 +43,13 @@ Error PlanetNetLink::listen(int p_port, int p_max_peers) {
 	if (err != OK) {
 		host.unref();
 	}
+	listening = err == OK;
 	return err;
 }
 
 int PlanetNetLink::connect_to(const String &p_address, int p_port) {
 	close();
+	listening = false;
 	host.instantiate();
 	if (host->create_host(1, PlanetNet::CHANNEL_COUNT) != OK) {
 		host.unref();
@@ -179,6 +181,13 @@ void PlanetNetLink::poll(LocalVector<Event> &r_events) {
 		out.peer = event.peer.is_valid() ? _id_for(event.peer) : 0;
 		if (type == ENetConnection::EVENT_CONNECT) {
 			out.kind = EVENT_CONNECTED;
+			if (listening && event.peer.is_valid()) {
+				// ENet drops unreliable packets before it sends them while round trips are longer than they were, taking that for a crowded line.
+				// But an acknowledgement is only seen as this end polls: a server with a slow step throttled itself, and a quarter to half of its
+				// snapshots were never sent. So it never throttles down; what goes to a player has a budget of its own (client_budget). Set from
+				// this end alone, for both: the other is told. Were it to tell us too, its word could come before we count it as connected.
+				event.peer->throttle_configure(ENET_PEER_PACKET_THROTTLE_INTERVAL, ENET_PEER_PACKET_THROTTLE_ACCELERATION, 0);
+			}
 		} else if (type == ENetConnection::EVENT_DISCONNECT) {
 			out.kind = EVENT_DISCONNECTED;
 			if (event.peer.is_valid()) {

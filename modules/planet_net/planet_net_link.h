@@ -103,6 +103,7 @@ private:
 	LocalVector<Held> held;
 	RandomPCG rng = RandomPCG(0x5eed);
 	int next_peer_id = 1;
+	bool listening = false;
 	uint64_t bytes_sent = 0;
 	uint64_t bytes_received = 0;
 
