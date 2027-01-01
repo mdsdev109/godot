@@ -35,6 +35,7 @@
 #include "planet_navigator.h"
 #include "planet_net_client.h"
 #include "planet_net_server.h"
+#include "planet_zones.h"
 
 #include "core/object/class_db.h"
 
@@ -47,6 +48,7 @@ void initialize_planet_net_module(ModuleInitializationLevel p_level) {
 	GDREGISTER_CLASS(PlanetNavigator);
 	GDREGISTER_CLASS(PlanetCharacter);
 	GDREGISTER_ABSTRACT_CLASS(PlanetMath);
+	GDREGISTER_ABSTRACT_CLASS(PlanetZones);
 }
 
 void uninitialize_planet_net_module(ModuleInitializationLevel p_level) {

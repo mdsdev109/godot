@@ -12,4 +12,14 @@ if env["builtin_enet"]:
     env_planet_net.Prepend(CPPPATH=["#thirdparty/enet/"])
     env_planet_net.Append(CPPDEFINES=["GODOT_ENET"])
 
+# A body's zones are Jolt's shapes (planet_zones.cpp), asked with its own headers: built with what modules/jolt_physics/SCsub builds
+# them with, or the two disagree about what a shape looks like in memory.
+env_planet_net.Prepend(CPPPATH=["#thirdparty/jolt_physics/"])
+if env.dev_build:
+    env_planet_net.Append(CPPDEFINES=["JPH_ENABLE_ASSERTS"])
+if env.editor_build:
+    env_planet_net.Append(CPPDEFINES=["JPH_DEBUG_RENDERER"])
+if env["precision"] == "double":
+    env_planet_net.Append(CPPDEFINES=["JPH_DOUBLE_PRECISION"])
+
 env_planet_net.add_source_files(env.modules_sources, "*.cpp")
